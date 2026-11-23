@@ -1,0 +1,14 @@
+.game-body { min-height: 100vh; color: #eee2c9; margin: 0; }
+.game-shell { width: min(900px, calc(100% - 32px)); margin: 48px auto; padding: 32px; text-align: center; background: rgba(15,15,15,.94); border: 1px solid #75603c; }
+.game-shell h1 { font-size: clamp(28px, 5vw, 48px); }
+#match-message { color: #d0c7b8; min-height: 1.5em; }
+.player-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin: 28px 0; }
+.player-card { padding: 18px; background: #252525; border: 1px solid #75603c; }
+.player-card.is-dead { opacity: .55; }
+.player-name { display: block; color: #d2ae70; font-weight: bold; font-size: 18px; }
+.lives { display: block; margin-top: 10px; letter-spacing: 4px; color: #b84141; }
+.hit-controls { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+.hit-button { padding: 12px 18px; color: #eee2c9; background: #852626; border: 1px solid #c49a53; cursor: pointer; }
+.hit-button:disabled { opacity: .45; cursor: not-allowed; }
+#leave-match { display: none; cursor: pointer; }
+@media (max-width: 550px) { .game-shell { padding: 22px 14px; margin: 22px auto; } }
