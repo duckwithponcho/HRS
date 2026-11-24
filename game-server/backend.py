@@ -28,7 +28,7 @@ async def lifespan(app: FastAPI):
     initialize_database()
     yield
 
-app = FastAPI(lifespan=lifespan)
+app = FastAPI(lifespan=lifespan) #main object that manages the backend
 
 app = FastAPI()
 app.mount("/css", StaticFiles(directory="css"), name="css")
