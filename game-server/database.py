@@ -9,13 +9,13 @@ load_dotenv()
 DATABASE_URL = (
     f"postgresql://{os.getenv('LOCAL_USER')}:"
     f"{os.getenv('LOCAL_PASSWORD')}@postgres:5432/"
-    f"{os.getenv('LOCAL_DB')}"
+    f"{os.getenv('GAME_DB')}"
     )
-GAME_DB = os.getenv("GAME_DB", os.getenv("LOCAL_DB", "game_db"))
+GAME_DB = os.getenv("GAME_DB")
 ADMIN_DATABASE_URL = (
     f"postgresql://{os.getenv('LOCAL_USER')}:"
     f"{os.getenv('LOCAL_PASSWORD')}@postgres:5432/"
-    f"{os.getenv('POSTGRES_ADMIN_DB', 'auth_db')}"
+    f"{os.getenv('AUTH_DB')}"
 )
 
 def get_connection():

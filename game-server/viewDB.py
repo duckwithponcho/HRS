@@ -7,7 +7,7 @@ load_dotenv()
 DATABASE_URL = (
     f"postgresql://{os.getenv('LOCAL_USER')}:"
     f"{os.getenv('LOCAL_PASSWORD')}@postgres:5432/"
-    f"{os.getenv('LOCAL_DB')}"
+    f"{os.getenv('GAME_DB')}"
 )
 
 def get_connection():
@@ -34,5 +34,3 @@ def viewGameRooms():
 
 if __name__ == "__main__":
     viewGameRooms()
-
-    
