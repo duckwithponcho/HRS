@@ -44,6 +44,32 @@
                     required
                 >
 
+                <div class="form-group">
+                    <label for="maxPlayerCount">MAXIMUM PLAYERS</label>
+                    <select id="maxPlayerCount" name="maxPlayerCount" required>
+                        <option value="2">2 players</option>
+                        <option value="3">3 players</option>
+                        <option value="4">4 players</option>
+                        <option value="5">5 players</option>
+                        <option value="6">6 players</option>
+                        <option value="7">7 players</option>
+                        <option value="8">8 players</option>
+                        <option value="9">9 players</option>
+                        <option value="10" selected>10 players</option>
+                    </select>
+                </div>
+
+                <div class="form-group">
+                    <label for="mapSeed">MAP SEED (0–2147483647)</label>
+                    <input id="mapSeed" name="mapSeed" type="number" min="0" max="2147483647" step="1" required>
+                    <p id="map-preview-status" role="status">Generating seeded map preview…</p>
+                </div>
+
+                <div class="map-preview-wrap">
+                    <canvas id="map-preview" aria-label="Procedural map preview"></canvas>
+                    <p id="map-preview-summary"></p>
+                </div>
+
                 <div class="password-requirements">
                     <p id="roomNameLength" class="requirement">
                         * At least 1 character and at most 20 characters
@@ -74,6 +100,8 @@
     </div>
 
     <!-- Load JavaScript after HTML elements exist -->
+    <script src="/js/map-preview.js?v=20261129-2"></script>
+    <script src="/js/create-room.js?v=20261129-2"></script>
     <script src="/js/auth.js?v=3"></script>
     <script src="/js/buttonControl.js"></script>
 

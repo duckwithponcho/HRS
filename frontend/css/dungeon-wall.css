@@ -167,6 +167,15 @@ body {
     outline: none;
 }
 
+.form-group select {
+    width: 100%;
+    padding: 14px;
+    background: #252525;
+    border: 1px solid #75603c;
+    color: #eee2c9;
+    font-size: 15px;
+}
+
 .form-group input:focus {
     border-color: #c49a53;
 }
@@ -490,6 +499,17 @@ body {
     border: 1px solid #75603c;
 }
 
+.room-card .lobby-map-preview {
+    display: block;
+    width: 100%;
+    height: auto;
+    aspect-ratio: 4 / 3;
+    object-fit: contain;
+    background: #111;
+    border: 1px solid #75603c;
+    image-rendering: pixelated;
+}
+
 /* Room Name */
 
 .room-card h3 {
@@ -556,6 +576,15 @@ body {
 
 /* above is css for lobby page */
 
+.map-preview-wrap { margin: 16px auto; max-width: 800px; padding: 10px; background: rgba(0,0,0,.7); border: 1px solid #75603c; }
+.map-preview-wrap canvas { display: block; width: 100%; height: auto; image-rendering: pixelated; }
+.map-preview-wrap p { color: #cdb98f; margin: 8px 0 0; }
+.map-preview-wrap + p { color: #cdb98f; }
+#host-map-controls label { color: #d2ae70; }
+#host-map-controls { display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: 10px; margin: 12px; }
+#host-map-controls input { width: 180px; padding: 10px; color: #eee2c9; background: #252525; border: 1px solid #75603c; }
+#host-map-controls[hidden], #start-match[hidden] { display: none; }
+
 /* below is css for create room page */
 
 
@@ -592,6 +621,10 @@ body {
     background: rgba(15, 15, 15, 0.94);
     border: 1px solid #75603c;
     box-shadow: 0 10px 35px rgba(0, 0, 0, 0.7);
+}
+
+.game-room-container * {
+    color: rgb(255, 245, 226);
 }
 
 .game-room-container .room-name-label {

@@ -4,12 +4,14 @@
     const message = document.getElementById("match-message");
     const playersEl = document.getElementById("players");
     const controls = document.getElementById("hit-controls");
+    const mapCanvas = document.getElementById("match-map-preview");
     const leave = document.getElementById("leave-match");
     const socketProtocol = location.protocol === "https:" ? "wss:" : "ws:";
     const socket = new WebSocket(`${socketProtocol}//${location.host}/ws/game?roomName=${encodeURIComponent(roomName)}`);
     let self = null;
     let status = "connecting";
     let playerList = [];
+    let leaving = false;
 
     function render() {
         const me = playerList.find(player => player.name === username);
@@ -36,7 +38,7 @@
                 controls.append(button);
             });
         }
-        const mayLeave = status === "finished" || (status === "playing" && !self?.alive);
+        const mayLeave = ["waiting", "playing", "finished"].includes(status);
         leave.style.display = mayLeave ? "inline-block" : "none";
     }
 
@@ -48,16 +50,18 @@
             playerList = data.players;
             heading.textContent = "Lobby ready";
             message.textContent = `Waiting for every player to connect (${playerList.length}/10).`;
+            if (data.map) window.drawDungeonMapPreview(mapCanvas, data.map, playerList);
         } else if (data.type === "state") {
             status = data.status;
             playerList = data.players;
+            if (data.map) window.drawDungeonMapPreview(mapCanvas, data.map, playerList);
             const current = playerList.find(player => player.name === username);
             if (status === "playing") {
                 heading.textContent = "Fight!";
                 message.textContent = current && !current.alive ? "You are eliminated. Watch the match or leave." : "Choose a player to hit. Each player can take three hits.";
             } else if (status === "finished") {
                 heading.textContent = data.winner ? `${data.winner} wins!` : "Match over";
-                message.textContent = "The match is over. Leave to return to the lobby.";
+                message.textContent = "The match is over. Leave to return home.";
             }
         } else if (data.type === "return") {
             location.assign("/lobby");
@@ -66,12 +70,15 @@
         render();
     });
     socket.addEventListener("close", event => {
-        if (event.code === 4401) location.assign("/login");
+        if (leaving) location.assign("/lobby");
+        else if (event.code === 4401) location.assign("/login");
         else if (event.code === 4409) { heading.textContent = "Lobby unavailable"; message.textContent = "This lobby has started, is full, or you are already connected."; }
         else if (status !== "finished") message.textContent = "Connection ended. Reload to reconnect.";
     });
     leave.addEventListener("click", () => {
+        leaving = true;
         if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "leave" }));
+        else location.assign("/lobby");
         leave.disabled = true;
         message.textContent = "Leaving match…";
     });

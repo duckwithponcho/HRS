@@ -15,8 +15,13 @@
         <p id="match-message" role="status">Joining authenticated game session.</p>
         <section id="players" class="player-list" aria-live="polite"></section>
         <section id="hit-controls" class="hit-controls" aria-label="Hit a player"></section>
+        <h2>FROZEN MAP LAYOUT</h2>
+        <div class="map-preview-wrap">
+            <canvas id="match-map-preview" aria-label="Frozen match map"></canvas>
+        </div>
         <button id="leave-match" class="enter-button" type="button">LEAVE MATCH</button>
     </main>
-    <script src="/js/game.js"></script>
+    <script src="/js/map-preview.js?v=20261129-2"></script>
+    <script src="/js/game.js?v=20261129-2"></script>
 </body>
 </html>

@@ -41,9 +41,17 @@ def initialize_database():
                 CREATE TABLE IF NOT EXISTS gameRooms (
                     roomName CITEXT PRIMARY KEY,
                     playerNames TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
-                    gameStarted BOOLEAN NOT NULL DEFAULT FALSE
+                    gameStarted BOOLEAN NOT NULL DEFAULT FALSE,
+                    max_player_count INTEGER NOT NULL DEFAULT 10,
+                    map_seed BIGINT NOT NULL DEFAULT 0,
+                    map_layout JSONB,
+                    CHECK (max_player_count BETWEEN 2 AND 10),
+                    CHECK (map_seed BETWEEN 0 AND 2147483647)
                 )
             """)
+            cursor.execute("ALTER TABLE gameRooms ADD COLUMN IF NOT EXISTS max_player_count INTEGER NOT NULL DEFAULT 10")
+            cursor.execute("ALTER TABLE gameRooms ADD COLUMN IF NOT EXISTS map_seed BIGINT NOT NULL DEFAULT 0")
+            cursor.execute("ALTER TABLE gameRooms ADD COLUMN IF NOT EXISTS map_layout JSONB")
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS games (
                     id SERIAL PRIMARY KEY,
