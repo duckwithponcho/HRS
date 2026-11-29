@@ -445,6 +445,17 @@ body {
     transform: translateY(-3px);
 }
 
+.room-action {
+    padding: 10px 16px;
+    background: #852626;
+    border: 1px solid #c49a53;
+    color: #fff;
+    font-weight: bold;
+    cursor: pointer;
+}
+
+.room-action:hover { background: #c49a53; color: #181818; }
+
 /* Room Status */
 
 .room-status {

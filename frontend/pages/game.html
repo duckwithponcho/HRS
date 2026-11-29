@@ -7,10 +7,10 @@
     <link rel="stylesheet" href="/css/dungeon-wall.css">
     <link rel="stylesheet" href="/css/game.css">
 </head>
-<body class="game-body" data-lobby-id="{{ lobby_id }}" data-username="{{ username }}">
+<body class="game-body" data-room-name="{{ room_name }}" data-username="{{ username }}">
     <header class="navbar"><a href="/" class="logo">DUNGEON ARENA</a><span class="nav-username">{{ username }}</span></header>
     <main class="game-shell">
-        <p class="subtitle">TEMPORARY MATCH ARENA</p>
+        <p class="subtitle">MATCH ARENA</p>
         <h1 id="match-heading">Connecting…</h1>
         <p id="match-message" role="status">Joining authenticated game session.</p>
         <section id="players" class="player-list" aria-live="polite"></section>

@@ -35,9 +35,11 @@
             Fight your way to victory.
         </p>
 
-        <a href="/login" class="enter-button">
-            ENTER THE DUNGEON
-        </a>
+        {% if username %}
+        <a href="/lobby" class="enter-button">ENTER THE LOBBY</a>
+        {% else %}
+        <a href="/login" class="enter-button">ENTER THE DUNGEON</a>
+        {% endif %}
 
 
     </main>

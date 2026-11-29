@@ -4,7 +4,7 @@ services:
     environment:
       POSTGRES_USER: ${LOCAL_USER}
       POSTGRES_PASSWORD: ${LOCAL_PASSWORD}
-      POSTGRES_DB: ${AUTH_DB}
+      POSTGRES_DB: ${AUTH_DB:-${LOCAL_DB:-auth_db}}
     volumes:
     - postgres-data:/var/lib/postgresql/data 
     - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
@@ -25,7 +25,9 @@ services:
     environment:
       LOCAL_USER: ${LOCAL_USER}
       LOCAL_PASSWORD: ${LOCAL_PASSWORD}
-      LOCAL_DB: ${GAME_DB}
+      LOCAL_DB: ${GAME_DB:-game_db}
+      GAME_DB: ${GAME_DB:-game_db}
+      POSTGRES_ADMIN_DB: ${AUTH_DB:-${LOCAL_DB:-auth_db}}
     expose:
       - "8080"
     volumes:
@@ -41,7 +43,7 @@ services:
     environment:
       LOCAL_USER: ${LOCAL_USER}
       LOCAL_PASSWORD: ${LOCAL_PASSWORD}
-      LOCAL_DB: ${AUTH_DB}
+      LOCAL_DB: ${AUTH_DB:-${LOCAL_DB:-auth_db}}
     expose:
       - "8001"
     volumes:

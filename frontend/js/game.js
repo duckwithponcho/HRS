@@ -1,12 +1,12 @@
 (() => {
-    const { lobbyId, username } = document.body.dataset;
+    const { roomName, username } = document.body.dataset;
     const heading = document.getElementById("match-heading");
     const message = document.getElementById("match-message");
     const playersEl = document.getElementById("players");
     const controls = document.getElementById("hit-controls");
     const leave = document.getElementById("leave-match");
     const socketProtocol = location.protocol === "https:" ? "wss:" : "ws:";
-    const socket = new WebSocket(`${socketProtocol}//${location.host}/ws/game/${encodeURIComponent(lobbyId)}`);
+    const socket = new WebSocket(`${socketProtocol}//${location.host}/ws/game?roomName=${encodeURIComponent(roomName)}`);
     let self = null;
     let status = "connecting";
     let playerList = [];
@@ -40,14 +40,14 @@
         leave.style.display = mayLeave ? "inline-block" : "none";
     }
 
-    socket.addEventListener("open", () => { heading.textContent = "Waiting for the host"; message.textContent = "The match begins when the host starts the lobby."; });
+    socket.addEventListener("open", () => { heading.textContent = "Joining match"; message.textContent = "Waiting for every room member to connect."; });
     socket.addEventListener("message", event => {
         const data = JSON.parse(event.data);
         if (data.type === "waiting") {
             status = "waiting";
             playerList = data.players;
             heading.textContent = "Lobby ready";
-            message.textContent = `Waiting for ${data.host} to start (${playerList.length}/10 players).`;
+            message.textContent = `Waiting for every player to connect (${playerList.length}/10).`;
         } else if (data.type === "state") {
             status = data.status;
             playerList = data.players;
@@ -57,10 +57,10 @@
                 message.textContent = current && !current.alive ? "You are eliminated. Watch the match or leave." : "Choose a player to hit. Each player can take three hits.";
             } else if (status === "finished") {
                 heading.textContent = data.winner ? `${data.winner} wins!` : "Match over";
-                message.textContent = "The match is over. Leave to return to the homepage.";
+                message.textContent = "The match is over. Leave to return to the lobby.";
             }
         } else if (data.type === "return") {
-            location.assign("/");
+            location.assign("/lobby");
             return;
         }
         render();
