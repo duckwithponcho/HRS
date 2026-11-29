@@ -25,7 +25,8 @@ services:
     environment:
       LOCAL_USER: ${LOCAL_USER}
       LOCAL_PASSWORD: ${LOCAL_PASSWORD}
-      LOCAL_DB: ${GAME_DB}
+      AUTH_DB: ${AUTH_DB}
+      GAME_DB: ${GAME_DB}
     expose:
       - "8080"
     volumes:
@@ -41,7 +42,7 @@ services:
     environment:
       LOCAL_USER: ${LOCAL_USER}
       LOCAL_PASSWORD: ${LOCAL_PASSWORD}
-      LOCAL_DB: ${AUTH_DB}
+      AUTH_DB: ${AUTH_DB}
     expose:
       - "8001"
     volumes:

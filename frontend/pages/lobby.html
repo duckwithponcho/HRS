@@ -144,6 +144,18 @@
                             <p class="player-count">
                                 {{ room[1]|length }}/10 Players
                             </p>
+
+                            {% if username and username in room[1] %}
+                                <form action="/your-room" method="GET">
+                                    <input type="hidden" name="roomName" value="{{ room[0] }}">
+                                    <button class="room-action" type="submit">OPEN ROOM</button>
+                                </form>
+                            {% elif username and not room[2] and room[1]|length < 10 %}
+                                <form action="/join-room" method="POST">
+                                    <input type="hidden" name="roomName" value="{{ room[0] }}">
+                                    <button class="room-action" type="submit">JOIN ROOM</button>
+                                </form>
+                            {% endif %}
                 
                         </div>
                 

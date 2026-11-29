@@ -13,7 +13,7 @@ load_dotenv()
 
 DATABASE_URL = (f"postgresql://{os.getenv('LOCAL_USER')}:"
     f"{os.getenv('LOCAL_PASSWORD')}@postgres:5432/"
-    f"{os.getenv('LOCAL_DB')}")
+    f"{os.getenv('AUTH_DB')}")
 
 def initialize_databse():
     with psycopg.connect(DATABASE_URL) as conn:
