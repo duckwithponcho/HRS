@@ -119,6 +119,7 @@ def make_started_match(room_name, players, layout, round_duration_seconds=60, re
         "started_at": now,
         "ends_at": now + round_duration_seconds if round_duration_seconds else None,
         "tick_task": None,
+        "state_sequence": 0,
         "shots": [],
     }
 
@@ -650,6 +651,7 @@ def match_state(match, include_map=False):
     winners = match.get("winners", [])
     state = {
         "type": "state",
+        "sequence": match.get("state_sequence", 0),
         "players": public_players(match),
         "status": match["status"],
         "remainingSeconds": remaining,
@@ -691,6 +693,7 @@ async def broadcast(match, message):
 async def update_match(match):
     if match["status"] == "playing" and match.get("ends_at") is not None and time.monotonic() >= match["ends_at"]:
         finish_match(match)
+    match["state_sequence"] = match.get("state_sequence", 0) + 1
     await broadcast(match, match_state(match))
 
 

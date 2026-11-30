@@ -12,8 +12,14 @@
     const batteryEl = document.getElementById("own-battery");
     const batteryFill = document.getElementById("battery-fill");
     const hint = document.getElementById("control-hint");
+    const selfMarker = document.getElementById("self-marker");
+    const connectionStatus = document.getElementById("connection-status");
     const socketProtocol = location.protocol === "https:" ? "wss:" : "ws:";
-    const socket = new WebSocket(`${socketProtocol}//${location.host}/ws/game?roomName=${encodeURIComponent(roomName)}`);
+    let socket = null;
+    let reconnectTimer = null;
+    let reconnectAttempt = 0;
+    let lastStateAt = 0;
+    let socketOpenedAt = 0;
     let matchStatus = "connecting";
     let playerList = [];
     let matchMap = null;
@@ -35,6 +41,7 @@
         batteryFill.style.width = `${me ? me.battery : 0}%`;
         const fullMap = isSpectator || !me || !me.alive || data.status === "finished";
         hint.hidden = fullMap;
+        selfMarker.hidden = isSpectator || !me || !me.alive || data.status !== "playing";
 
         playersEl.replaceChildren(...playerList.map(player => {
             const card = document.createElement("article");
@@ -82,6 +89,8 @@
                 this.lastState = null;
                 this.lastFullMap = null;
                 this.visibleTiles = new Set();
+                this.pressedKeys = new Set();
+                this.renderFailureReported = false;
             }
 
             create() {
@@ -90,9 +99,33 @@
                 this.effectGraphics = this.add.graphics().setDepth(5);
                 this.drawMap();
                 this.cameras.main.setBounds(0, 0, matchMap.width * matchMap.tile_size, matchMap.height * matchMap.tile_size);
-                this.keys = this.input.keyboard.addKeys("W,A,S,D");
                 this.input.mouse.disableContextMenu();
                 this.input.on("pointerdown", pointer => this.handlePointer(pointer));
+                this.handleWindowKeyDown = event => {
+                    const key = event.key.toLowerCase();
+                    if (!["w", "a", "s", "d"].includes(key) || this.isFullMap() || this.lastState?.status !== "playing") return;
+                    event.preventDefault();
+                    this.pressedKeys.add(key);
+                    this.sendInput(true);
+                };
+                this.handleWindowKeyUp = event => {
+                    const key = event.key.toLowerCase();
+                    if (!this.pressedKeys.delete(key)) return;
+                    this.sendInput(true);
+                };
+                this.handleWindowBlur = () => {
+                    if (!this.pressedKeys.size) return;
+                    this.pressedKeys.clear();
+                    this.sendInput(true);
+                };
+                window.addEventListener("keydown", this.handleWindowKeyDown);
+                window.addEventListener("keyup", this.handleWindowKeyUp);
+                window.addEventListener("blur", this.handleWindowBlur);
+                this.events.once("shutdown", () => {
+                    window.removeEventListener("keydown", this.handleWindowKeyDown);
+                    window.removeEventListener("keyup", this.handleWindowKeyUp);
+                    window.removeEventListener("blur", this.handleWindowBlur);
+                });
                 this.scale.on(Phaser.Scale.Events.RESIZE, () => this.resizeOverlay());
                 this.overlay = document.createElement("canvas");
                 this.overlay.className = "lighting-overlay";
@@ -186,7 +219,7 @@
                     this.setReadableMarkerScale(1 / camera.zoom);
                     if (entity && me) {
                         camera.centerOn(me.x, me.y);
-                        camera.startFollow(entity.dot, false, 0.18, 0.18);
+                        camera.startFollow(entity.dot, true, 1, 1);
                     }
                 }
             }
@@ -213,9 +246,7 @@
             }
 
             keyList() {
-                return [
-                    ["w", this.keys.W], ["a", this.keys.A], ["s", this.keys.S], ["d", this.keys.D]
-                ].filter(([, key]) => key.isDown).map(([name]) => name);
+                return [...this.pressedKeys];
             }
 
             sendInput(force = false) {
@@ -316,6 +347,11 @@
                     }
                 }
                 ctx.globalCompositeOperation = "destination-out";
+                const centerX = width / 2;
+                const centerY = height / 2;
+                ctx.beginPath();
+                ctx.arc(centerX, centerY, size * 1.25 * this.cameras.main.zoom, 0, Math.PI * 2);
+                ctx.fill();
                 const camera = this.cameras.main;
                 ctx.setTransform(ratio * camera.zoom, 0, 0, ratio * camera.zoom, -ratio * camera.scrollX * camera.zoom, -ratio * camera.scrollY * camera.zoom);
                 for (const tile of visible) {
@@ -326,8 +362,8 @@
                 ctx.globalCompositeOperation = "source-over";
                 this.visibleTiles = visible;
                 const zoom = camera.zoom;
-                const screenX = (me.x - camera.scrollX) * zoom;
-                const screenY = (me.y - camera.scrollY) * zoom;
+                const screenX = centerX;
+                const screenY = centerY;
                 const auraRadius = size * 1.35 * zoom;
                 ctx.save();
                 ctx.beginPath();
@@ -368,8 +404,20 @@
                     this.lastInputAt = time;
                     this.sendInput();
                 }
-                this.renderShots();
-                this.renderLighting();
+                try {
+                    this.renderShots();
+                    this.renderLighting();
+                } catch (error) {
+                    this.reportRenderError(error);
+                }
+            }
+
+            reportRenderError(error) {
+                if (this.renderFailureReported) return;
+                this.renderFailureReported = true;
+                console.error("Lights Out Phaser render failed", error);
+                connectionStatus.textContent = `RENDER ERROR · #${latestState?.sequence ?? "—"}`;
+                message.textContent = `The live socket is connected, but Phaser rendering failed: ${error.message || error}`;
             }
         }
 
@@ -386,34 +434,86 @@
     }
 
     let latestState = null;
-    socket.addEventListener("open", () => {
-        heading.textContent = "Connecting";
-        message.textContent = "Authenticated WebSocket connected. Loading the frozen map.";
-    });
-    socket.addEventListener("message", event => {
-        let data;
-        try { data = JSON.parse(event.data); } catch { return; }
-        if (data.type === "state") {
-            latestState = data;
-            matchStatus = data.status;
-            playerList = data.players;
-            if (data.map && !phaser) startPhaser(data.map);
-            if (scene) scene.applyState(data);
-            renderHud(data);
-        } else if (data.type === "shot") {
-            if (scene) scene.receiveShot(data);
-        } else if (data.type === "return") {
-            location.assign("/lobby");
+    function scheduleReconnect(closeEvent) {
+        if (leaving) return;
+        if (closeEvent.code === 4002) return location.assign("/lobby");
+        if (closeEvent.code === 4401) return location.assign("/login");
+        if (closeEvent.code === 4403 || closeEvent.code === 4409) return location.assign("/lobby");
+        if (closeEvent.code === 4001) {
+            connectionStatus.textContent = "OPEN IN ANOTHER TAB";
+            message.textContent = "This match is connected in another tab.";
+            return;
         }
-    });
-    socket.addEventListener("close", event => {
-        if (leaving || event.code === 4002) location.assign("/lobby");
-        else if (event.code === 4401) location.assign("/login");
-        else if (event.code === 4403) location.assign("/lobby");
-        else if (matchStatus !== "finished") message.textContent = "Connection dropped. Refresh to reconnect within 30 seconds.";
-    });
+        connectionStatus.textContent = "RECONNECTING";
+        if (matchStatus !== "finished") message.textContent = "Connection interrupted. Reconnecting within the 30-second grace period…";
+        if (reconnectTimer) return;
+        const delay = Math.min(250 * (2 ** reconnectAttempt), 2000);
+        reconnectAttempt += 1;
+        reconnectTimer = window.setTimeout(() => {
+            reconnectTimer = null;
+            connectSocket();
+        }, delay);
+    }
+
+    function connectSocket() {
+        if (leaving) return;
+        const connection = new WebSocket(`${socketProtocol}//${location.host}/ws/game?roomName=${encodeURIComponent(roomName)}`);
+        socket = connection;
+        connection.addEventListener("open", () => {
+            if (connection !== socket) return;
+            socketOpenedAt = Date.now();
+            connectionStatus.textContent = "SYNCING";
+            heading.textContent = "Connecting";
+            message.textContent = "Authenticated WebSocket connected. Waiting for live match state.";
+        });
+        connection.addEventListener("message", event => {
+            if (connection !== socket) return;
+            let data;
+            try { data = JSON.parse(event.data); } catch { return; }
+            if (data.type === "state") {
+                lastStateAt = Date.now();
+                reconnectAttempt = 0;
+                latestState = data;
+                matchStatus = data.status;
+                playerList = data.players;
+                connectionStatus.textContent = `LIVE · #${data.sequence ?? "—"}`;
+                renderHud(data);
+                try {
+                    if (data.map && !phaser) startPhaser(data.map);
+                    if (scene) scene.applyState(data);
+                } catch (error) {
+                    if (scene) scene.reportRenderError(error);
+                    else {
+                        console.error("Lights Out Phaser initialization failed", error);
+                        connectionStatus.textContent = `RENDER ERROR · #${data.sequence ?? "—"}`;
+                        message.textContent = `The live socket is connected, but Phaser could not start: ${error.message || error}`;
+                    }
+                }
+            } else if (data.type === "shot") {
+                if (scene) scene.receiveShot(data);
+            } else if (data.type === "return") {
+                location.assign("/lobby");
+            }
+        });
+        connection.addEventListener("close", event => {
+            if (connection === socket) scheduleReconnect(event);
+        });
+        connection.addEventListener("error", () => {
+            if (connection === socket) connectionStatus.textContent = "CONNECTION ERROR";
+        });
+    }
+
+    connectSocket();
+    window.setInterval(() => {
+        const lastPacketAt = lastStateAt || socketOpenedAt;
+        if (socket?.readyState === WebSocket.OPEN && (matchStatus === "playing" || matchStatus === "connecting") && lastPacketAt && Date.now() - lastPacketAt > 2000) {
+            connectionStatus.textContent = "STATE STREAM STALLED";
+            socket.close(4000, "State stream stalled");
+        }
+    }, 1000);
     leave.addEventListener("click", () => {
         leaving = true;
+        if (reconnectTimer) window.clearTimeout(reconnectTimer);
         leave.disabled = true;
         message.textContent = "Leaving match…";
         if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "leave" }));
