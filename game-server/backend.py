@@ -1,6 +1,8 @@
 import asyncio
+import math
 import os
 import time
+from collections import deque
 from contextlib import asynccontextmanager
 from urllib.parse import quote
 
@@ -50,6 +52,17 @@ templates = Jinja2Templates(directory="pages")
 matches = {}
 matches_lock = asyncio.Lock()
 RECONNECT_GRACE_SECONDS = 30
+GAME_TICK_SECONDS = 0.05
+PLAYER_SPEED = 170.0
+PLAYER_RADIUS = 9.0
+PLAYER_MAX_HEALTH = 3
+SHOT_RANGE = 32 * 12
+SHOT_STEP = 4
+SHOT_COOLDOWN_SECONDS = 0.30
+FLASHLIGHT_DRAIN_PER_SECOND = 24.0
+FLASHLIGHT_RECHARGE_PER_SECOND = 10.0
+FLASHLIGHT_RANGE_TILES = 9
+FLASHLIGHT_CONE_DEGREES = 30
 ROOM_IDLE_SECONDS = 60
 ROOM_CLEANUP_INTERVAL_SECONDS = 15
 room_last_activity = {}
@@ -59,17 +72,37 @@ def touch_room(room_name):
     room_last_activity[room_name] = time.monotonic()
 
 
-def make_started_match(room_name, players, layout):
+def make_player_state(name, spawn, tile_size):
+    spawn_x = (spawn["x"] + 0.5) * tile_size
+    spawn_y = (spawn["y"] + 0.5) * tile_size
+    return {
+        "name": name,
+        "x": spawn_x,
+        "y": spawn_y,
+        "initial_x": spawn_x,
+        "initial_y": spawn_y,
+        "health": PLAYER_MAX_HEALTH,
+        "kills": 0,
+        "alive": True,
+        "left": False,
+        "respawn_at": None,
+        "socket": None,
+        "last_socket": None,
+        "disconnect_task": None,
+        "keys": set(),
+        "aim": 0.0,
+        "flashlight_on": False,
+        "battery": 100.0,
+        "next_shot_at": 0.0,
+    }
+
+
+def make_started_match(room_name, players, layout, round_duration_seconds=60, respawn_delay_seconds=3):
+    now = time.monotonic()
+    spawn_by_player = {spawn["player"]: spawn for spawn in layout.get("player_spawns", [])}
     roster = {
-        name: {
-            "name": name,
-            "lives": 3,
-            "alive": True,
-            "socket": None,
-            "last_socket": None,
-            "disconnect_task": None,
-        }
-        for name in players
+        name: make_player_state(name, spawn_by_player.get(name, layout["spawn_points"][index]), layout["tile_size"])
+        for index, name in enumerate(players)
     }
     return {
         "room_name": room_name,
@@ -79,7 +112,14 @@ def make_started_match(room_name, players, layout):
         "players": roster,
         "spectators": {},
         "winner": None,
+        "winners": [],
         "map": layout,
+        "round_duration_seconds": round_duration_seconds,
+        "respawn_delay_seconds": respawn_delay_seconds,
+        "started_at": now,
+        "ends_at": now + round_duration_seconds if round_duration_seconds else None,
+        "tick_task": None,
+        "shots": [],
     }
 
 
@@ -104,6 +144,9 @@ async def delete_room_when_no_active_players(match):
     with database.get_connection() as conn:
         with conn.cursor() as cursor:
             cursor.execute("DELETE FROM gameRooms WHERE roomName = %s", (match["room_name"],))
+    tick_task = match.get("tick_task")
+    if tick_task and tick_task is not asyncio.current_task():
+        tick_task.cancel()
     matches.pop(match["room_name"], None)
     room_last_activity.pop(match["room_name"], None)
     return True
@@ -148,6 +191,9 @@ async def cleanup_idle_rooms():
                 for room_name in stale_rooms:
                     match = matches.pop(room_name, None)
                     if match:
+                        tick_task = match.get("tick_task")
+                        if tick_task:
+                            tick_task.cancel()
                         for player in match["players"].values():
                             task = player.get("disconnect_task")
                             if task:
@@ -187,6 +233,16 @@ def fetch_room(room_name: str):
             return cursor.fetchone()
 
 
+def fetch_room_settings(room_name: str):
+    with database.get_connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "SELECT round_duration_seconds, respawn_delay_seconds FROM gameRooms WHERE roomName = %s",
+                (room_name,),
+            )
+            return cursor.fetchone()
+
+
 def parse_map_settings(seed_value, max_player_value):
     try:
         seed_text = str(seed_value)
@@ -197,18 +253,37 @@ def parse_map_settings(seed_value, max_player_value):
             raise ValueError("Maximum players must be a number from 2 to 10.")
         seed = int(seed_text)
         max_player_count = int(max_player_text)
+        if not 2 <= max_player_count <= 10:
+            raise ValueError("Maximum players must be an integer from 2 to 10.")
         validate_map_inputs(seed, max_player_count)
         return seed, max_player_count
     except (TypeError, ValueError) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
 
+def parse_integer_range(value, label, minimum, maximum):
+    text = str(value)
+    if not text.isascii() or not text.isdecimal():
+        raise HTTPException(status_code=422, detail=f"{label} must be an integer from {minimum} to {maximum}.")
+    number = int(text)
+    if not minimum <= number <= maximum:
+        raise HTTPException(status_code=422, detail=f"{label} must be an integer from {minimum} to {maximum}.")
+    return number
+
+
 @app.get("/api/map/preview")
 async def map_preview(request: Request, seed: str, maxPlayerCount: str):
     # Public lobby cards show previews before a visitor joins the room.
-    seed_value, max_players = parse_map_settings(seed, maxPlayerCount)
     try:
-        return generate_map(seed_value, max_players)
+        if not seed.isascii() or not seed.isdecimal() or not maxPlayerCount.isascii() or not maxPlayerCount.isdecimal():
+            raise ValueError("Seed and maximum player count must be numeric.")
+        seed_value = int(seed)
+        max_player_count = int(maxPlayerCount)
+        validate_map_inputs(seed_value, max_player_count)
+    except (ValueError, TypeError) as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    try:
+        return generate_map(seed_value, max_player_count)
     except RuntimeError as error:
         raise HTTPException(status_code=503, detail="Could not generate a valid map. Try a different seed.") from error
 
@@ -280,6 +355,8 @@ async def create_room(request: Request):
         return JSONResponse(status_code=400, content={"error": "Room name must be between 1 and 20 characters."})
     try:
         map_seed, max_player_count = parse_map_settings(form_data.get("mapSeed"), form_data.get("maxPlayerCount"))
+        round_duration = parse_integer_range(form_data.get("roundDurationSeconds", "60"), "Round duration", 0, 180)
+        respawn_delay = parse_integer_range(form_data.get("respawnDelaySeconds", "3"), "Respawn delay", 0, 5)
         generate_map(map_seed, max_player_count)
     except HTTPException as error:
         return JSONResponse(status_code=error.status_code, content={"error": error.detail})
@@ -291,8 +368,8 @@ async def create_room(request: Request):
             if cursor.fetchone():
                 return JSONResponse(status_code=400, content={"error": "Room exists already!"})
             cursor.execute(
-                "INSERT INTO gameRooms (roomName, playerNames, max_player_count, map_seed) VALUES (%s, %s, %s, %s)",
-                (room_name, [username], max_player_count, map_seed),
+                "INSERT INTO gameRooms (roomName, playerNames, max_player_count, map_seed, round_duration_seconds, respawn_delay_seconds) VALUES (%s, %s, %s, %s, %s, %s)",
+                (room_name, [username], max_player_count, map_seed, round_duration, respawn_delay),
             )
     touch_room(room_name)
     return RedirectResponse(url=f"/your-room?roomName={quote(room_name)}", status_code=303)
@@ -333,6 +410,10 @@ async def your_room(request: Request, roomName: str):
         return RedirectResponse(url="/lobby", status_code=303)
     touch_room(room[0])
     canonical_name, player_names, game_started, max_player_count, map_seed, _ = room
+    with database.get_connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT round_duration_seconds, respawn_delay_seconds FROM gameRooms WHERE roomName = %s", (canonical_name,))
+            round_duration, respawn_delay = cursor.fetchone()
     if game_started:
         if matches.get(canonical_name, {}).get("status") == "finished":
             return RedirectResponse(url="/lobby", status_code=303)
@@ -345,6 +426,8 @@ async def your_room(request: Request, roomName: str):
         "is_host": bool(player_names) and username == player_names[0],
         "max_player_count": max_player_count,
         "map_seed": map_seed,
+        "round_duration_seconds": round_duration,
+        "respawn_delay_seconds": respawn_delay,
     })
 
 
@@ -355,6 +438,7 @@ async def room_status(request: Request, roomName: str):
     room = fetch_room(roomName)
     if not room or username not in room[1]:
         raise HTTPException(status_code=404, detail="Room not found")
+    round_duration, respawn_delay = fetch_room_settings(room[0])
     return {
         "roomName": room[0],
         "players": room[1],
@@ -362,6 +446,8 @@ async def room_status(request: Request, roomName: str):
         "maxPlayerCount": room[3],
         "mapSeed": room[4],
         "mapLayout": room[5] or generate_map(room[4], room[3]),
+        "roundDurationSeconds": round_duration,
+        "respawnDelaySeconds": respawn_delay,
         "host": room[1][0] if room[1] else None,
         "currentUserIsHost": bool(room[1]) and username == room[1][0],
     }
@@ -374,11 +460,11 @@ async def start_room(request: Request, _: None = Depends(verify_xsrf_token)):
     room_name = body.get("roomName")
     with database.get_connection() as conn:
         with conn.cursor() as cursor:
-            cursor.execute("SELECT roomName, playerNames, gameStarted, max_player_count, map_seed FROM gameRooms WHERE roomName = %s FOR UPDATE", (room_name,))
+            cursor.execute("SELECT roomName, playerNames, gameStarted, max_player_count, map_seed, round_duration_seconds, respawn_delay_seconds FROM gameRooms WHERE roomName = %s FOR UPDATE", (room_name,))
             room = cursor.fetchone()
             if not room:
                 raise HTTPException(status_code=404, detail="Room not found")
-            canonical_name, players, game_started, max_player_count, map_seed = room
+            canonical_name, players, game_started, max_player_count, map_seed, round_duration, respawn_delay = room
             if username not in players or not players or username != players[0]:
                 raise HTTPException(status_code=403, detail="Only the room host can start the match")
             if game_started:
@@ -401,22 +487,27 @@ async def start_room(request: Request, _: None = Depends(verify_xsrf_token)):
     async with matches_lock:
         match = matches.get(canonical_name)
         if match is None:
-            match = make_started_match(canonical_name, players, layout)
+            match = make_started_match(canonical_name, players, layout, round_duration, respawn_delay)
             matches[canonical_name] = match
         else:
+            now = time.monotonic()
             match["room_name"] = canonical_name
             match["status"] = "playing"
             match["expected_players"] = list(players)
-            for player_name in players:
-                match["players"].setdefault(player_name, {
-                    "name": player_name,
-                    "lives": 3,
-                    "alive": True,
-                    "socket": None,
-                    "last_socket": None,
-                    "disconnect_task": None,
-                })
+            match["round_duration_seconds"] = round_duration
+            match["respawn_delay_seconds"] = respawn_delay
+            match["started_at"] = now
+            match["ends_at"] = now + round_duration if round_duration else None
+            match["map"] = layout
+            match["winners"] = []
+            for index, player_name in enumerate(players):
+                spawn = layout["player_spawns"][index]
+                match["players"].setdefault(player_name, make_player_state(player_name, spawn, layout["tile_size"]))
         ensure_absent_player_timers(match)
+        old_tick_task = match.get("tick_task")
+        if old_tick_task and not old_tick_task.done():
+            old_tick_task.cancel()
+        match["tick_task"] = asyncio.create_task(match_tick_loop(match))
     return {"started": True, "roomName": canonical_name}
 
 
@@ -426,10 +517,6 @@ async def update_room_seed(request: Request, _: None = Depends(verify_xsrf_token
     body = await request.json()
     room_name = body.get("roomName")
     seed, max_player_count = parse_map_settings(body.get("mapSeed"), body.get("maxPlayerCount"))
-    try:
-        layout = generate_map(seed, max_player_count)
-    except RuntimeError as error:
-        raise HTTPException(status_code=503, detail="Could not generate a valid map. Try another seed.") from error
     with database.get_connection() as conn:
         with conn.cursor() as cursor:
             cursor.execute("SELECT roomName, playerNames, gameStarted, max_player_count FROM gameRooms WHERE roomName = %s FOR UPDATE", (room_name,))
@@ -443,8 +530,40 @@ async def update_room_seed(request: Request, _: None = Depends(verify_xsrf_token
                 raise HTTPException(status_code=409, detail="The map is frozen after the match starts")
             if max_player_count != stored_max_players:
                 raise HTTPException(status_code=409, detail="Maximum players are fixed when the room is created")
+            try:
+                layout = generate_map(seed, max_player_count)
+            except RuntimeError as error:
+                raise HTTPException(status_code=503, detail="Could not generate a valid map. Try another seed.") from error
             cursor.execute("UPDATE gameRooms SET map_seed = %s WHERE roomName = %s", (seed, canonical_name))
     return {"mapSeed": seed, "mapLayout": layout}
+
+
+@app.post("/api/room/settings")
+async def update_room_settings(request: Request, _: None = Depends(verify_xsrf_token)):
+    username = require_username(request)
+    body = await request.json()
+    round_duration = parse_integer_range(body.get("roundDurationSeconds"), "Round duration", 0, 180)
+    respawn_delay = parse_integer_range(body.get("respawnDelaySeconds"), "Respawn delay", 0, 5)
+    with database.get_connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "SELECT roomName, playerNames, gameStarted FROM gameRooms WHERE roomName = %s FOR UPDATE",
+                (body.get("roomName"),),
+            )
+            room = cursor.fetchone()
+            if not room:
+                raise HTTPException(status_code=404, detail="Room not found")
+            canonical_name, players, game_started = room
+            if not players or username != players[0]:
+                raise HTTPException(status_code=403, detail="Only the host can change match settings")
+            if game_started:
+                raise HTTPException(status_code=409, detail="Match settings are frozen after the match starts")
+            cursor.execute(
+                "UPDATE gameRooms SET round_duration_seconds = %s, respawn_delay_seconds = %s WHERE roomName = %s",
+                (round_duration, respawn_delay, canonical_name),
+            )
+    touch_room(canonical_name)
+    return {"roundDurationSeconds": round_duration, "respawnDelaySeconds": respawn_delay}
 
 
 @app.post("/api/room/leave")
@@ -473,6 +592,9 @@ async def leave_room(request: Request, _: None = Depends(verify_xsrf_token)):
         async with matches_lock:
             stale_match = matches.pop(canonical_name, None)
             if stale_match:
+                tick_task = stale_match.get("tick_task")
+                if tick_task:
+                    tick_task.cancel()
                 for player in stale_match["players"].values():
                     task = player.get("disconnect_task")
                     if task:
@@ -505,7 +627,38 @@ async def game_page(request: Request, roomName: str):
 
 
 def public_players(match):
-    return [{"name": player["name"], "lives": player["lives"], "alive": player["alive"]} for player in match["players"].values()]
+    now = time.monotonic()
+    return [
+        {
+            "name": player["name"],
+            "x": round(player["x"], 1),
+            "y": round(player["y"], 1),
+            "health": player["health"],
+            "kills": player["kills"],
+            "alive": player["alive"],
+            "left": player["left"],
+            "respawnIn": max(0, round(player["respawn_at"] - now, 1)) if player["respawn_at"] else None,
+            "flashlightOn": player["flashlight_on"],
+            "battery": round(player["battery"], 1),
+        }
+        for player in match["players"].values()
+    ]
+
+
+def match_state(match, include_map=False):
+    remaining = max(0, int(match["ends_at"] - time.monotonic() + 0.999)) if match.get("ends_at") else None
+    winners = match.get("winners", [])
+    state = {
+        "type": "state",
+        "players": public_players(match),
+        "status": match["status"],
+        "remainingSeconds": remaining,
+        "winner": winners[0] if len(winners) == 1 else None,
+        "winners": winners,
+    }
+    if include_map:
+        state["map"] = match["map"]
+    return state
 
 
 async def broadcast(match, message):
@@ -536,48 +689,212 @@ async def broadcast(match, message):
 
 
 async def update_match(match):
-    alive = [player for player in match["players"].values() if player["alive"]]
-    if match["status"] == "playing" and len(alive) <= 1:
-        match["status"] = "finished"
-        match["winner"] = alive[0]["name"] if alive else None
-    await broadcast(match, {
-        "type": "state",
-        "players": public_players(match),
-        "status": match["status"],
-        "winner": match.get("winner"),
-        "map": match["map"],
-    })
+    if match["status"] == "playing" and match.get("ends_at") is not None and time.monotonic() >= match["ends_at"]:
+        finish_match(match)
+    await broadcast(match, match_state(match))
 
 
-async def mark_player_dead(match, username):
+def finish_match(match):
+    if match["status"] == "finished":
+        return
+    match["status"] = "finished"
+    eligible = [player for player in match["players"].values() if not player["left"]]
+    if not eligible:
+        match["winners"] = []
+        return
+    high_score = max(player["kills"] for player in eligible)
+    match["winners"] = [player["name"] for player in eligible if player["kills"] == high_score]
+
+
+def tile_at_world(match, x, y):
+    tile_size = match["map"]["tile_size"]
+    tile_x = int(x // tile_size)
+    tile_y = int(y // tile_size)
+    if tile_x < 0 or tile_y < 0 or tile_x >= match["map"]["width"] or tile_y >= match["map"]["height"]:
+        return "#"
+    return match["map"]["tiles"][tile_y][tile_x]
+
+
+def can_occupy(match, x, y):
+    radius = PLAYER_RADIUS
+    return all(
+        tile_at_world(match, test_x, test_y) == "."
+        for test_x, test_y in ((x - radius, y - radius), (x + radius, y - radius), (x - radius, y + radius), (x + radius, y + radius))
+    )
+
+
+def move_player(match, player, delta):
+    keys = player["keys"]
+    dx = float("d" in keys) - float("a" in keys)
+    dy = float("s" in keys) - float("w" in keys)
+    length = (dx * dx + dy * dy) ** 0.5
+    if not length:
+        return
+    distance = PLAYER_SPEED * delta / length
+    next_x = player["x"] + dx * distance
+    next_y = player["y"] + dy * distance
+    if can_occupy(match, next_x, player["y"]):
+        player["x"] = next_x
+    if can_occupy(match, player["x"], next_y):
+        player["y"] = next_y
+
+
+def path_distances(match, start):
+    tile_x = int(start[0] // match["map"]["tile_size"])
+    tile_y = int(start[1] // match["map"]["tile_size"])
+    tiles = match["map"]["tiles"]
+    if tile_at_world(match, *start) != ".":
+        return {}
+    distances = {(tile_x, tile_y): 0}
+    queue = deque([(tile_x, tile_y)])
+    while queue:
+        x, y = queue.popleft()
+        for next_tile in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
+            nx, ny = next_tile
+            if next_tile in distances or nx < 0 or ny < 0 or ny >= len(tiles) or nx >= len(tiles[ny]) or tiles[ny][nx] != ".":
+                continue
+            distances[next_tile] = distances[(x, y)] + 1
+            queue.append(next_tile)
+    return distances
+
+
+def choose_respawn(match, player):
+    living = [other for other in match["players"].values() if other["alive"] and other is not player]
+    if not living:
+        return player["initial_x"], player["initial_y"]
+    distance_maps = [path_distances(match, (other["x"], other["y"])) for other in living]
+    candidates = []
+    for spawn in match["map"].get("spawn_points", []):
+        tile = (spawn["x"], spawn["y"])
+        if tile_at_world(match, (spawn["x"] + 0.5) * match["map"]["tile_size"], (spawn["y"] + 0.5) * match["map"]["tile_size"]) != ".":
+            continue
+        nearest = min((distances.get(tile, 0) for distances in distance_maps), default=0)
+        candidates.append((nearest, tile[1], tile[0]))
+    if not candidates:
+        return player["initial_x"], player["initial_y"]
+    best_distance = max(candidate[0] for candidate in candidates)
+    best = sorted(candidate for candidate in candidates if candidate[0] == best_distance)
+    offset = (match["map"].get("seed", 0) + player["kills"] + len(player["name"])) % len(best)
+    _, y, x = best[offset]
+    size = match["map"]["tile_size"]
+    return (x + 0.5) * size, (y + 0.5) * size
+
+
+async def mark_player_dead(match, username, permanent=False):
     player = match["players"].get(username)
     if not player:
         return
-    was_alive = player["alive"]
     disconnect_task = player.get("disconnect_task")
     if disconnect_task and disconnect_task is not asyncio.current_task():
         disconnect_task.cancel()
     player["disconnect_task"] = None
-    player["alive"] = False
-    player["lives"] = 0
     player["socket"] = None
-    if not was_alive:
+    if not player["alive"] and not permanent:
         return
-    if match["status"] != "waiting":
-        await update_match(match)
-    else:
-        await broadcast(match, {"type": "waiting", "players": public_players(match), "host": match["host"]})
+    player["alive"] = False
+    player["health"] = 0
+    player["keys"] = set()
+    player["flashlight_on"] = False
+    if permanent:
+        player["left"] = True
+        player["respawn_at"] = None
+    elif not player["left"]:
+        player["respawn_at"] = time.monotonic() + match["respawn_delay_seconds"]
+    await update_match(match)
 
 
-async def maybe_start_match(match):
-    ready = all(
-        name in match["players"]
-        and (not match["players"][name]["alive"] or match["players"][name]["socket"] is not None)
-        for name in match["expected_players"]
-    )
-    if ready and match["status"] == "waiting":
-        match["status"] = "playing"
-        await update_match(match)
+def respawn_player(match, player):
+    player["x"], player["y"] = choose_respawn(match, player)
+    player["health"] = PLAYER_MAX_HEALTH
+    player["alive"] = True
+    player["respawn_at"] = None
+    player["keys"] = set()
+    player["flashlight_on"] = False
+
+
+def raycast_shot(match, shooter, angle):
+    x1, y1 = shooter["x"], shooter["y"]
+    endpoint = (x1, y1)
+    hit_player = None
+    for distance in range(SHOT_STEP, SHOT_RANGE + 1, SHOT_STEP):
+        x = x1 + math.cos(angle) * distance
+        y = y1 + math.sin(angle) * distance
+        if tile_at_world(match, x, y) != ".":
+            break
+        endpoint = (x, y)
+        hit_player = next((
+            target for target in match["players"].values()
+            if target is not shooter and target["alive"]
+            and (target["x"] - x) ** 2 + (target["y"] - y) ** 2 <= (PLAYER_RADIUS + SHOT_STEP) ** 2
+        ), None)
+        if hit_player:
+            break
+    return endpoint, hit_player
+
+
+async def shoot(match, shooter, angle):
+    now = time.monotonic()
+    if not shooter["alive"] or shooter["left"] or now < shooter["next_shot_at"]:
+        return
+    shooter["next_shot_at"] = now + SHOT_COOLDOWN_SECONDS
+    try:
+        angle = float(angle)
+    except (TypeError, ValueError):
+        return
+    if not math.isfinite(angle):
+        return
+    shooter["aim"] = angle
+    endpoint, target = raycast_shot(match, shooter, angle)
+    event = {"type": "shot", "shooter": shooter["name"], "x1": shooter["x"], "y1": shooter["y"], "x2": endpoint[0], "y2": endpoint[1]}
+    for player in match["players"].values():
+        socket = player.get("socket")
+        if socket and player["alive"] and math.hypot(player["x"] - shooter["x"], player["y"] - shooter["y"]) <= 32 * 14:
+            try:
+                await socket.send_json(event)
+            except Exception:
+                pass
+    if target:
+        target["health"] -= 1
+        if target["health"] <= 0:
+            target["health"] = 0
+            target["alive"] = False
+            target["respawn_at"] = now + match["respawn_delay_seconds"]
+            target["keys"] = set()
+            target["flashlight_on"] = False
+            shooter["kills"] += 1
+    await update_match(match)
+
+
+async def match_tick_loop(match):
+    previous = time.monotonic()
+    try:
+        while match["status"] == "playing":
+            await asyncio.sleep(GAME_TICK_SECONDS)
+            async with matches_lock:
+                if match["status"] != "playing":
+                    return
+                now = time.monotonic()
+                delta = min(now - previous, GAME_TICK_SECONDS * 2)
+                previous = now
+                if match.get("ends_at") is not None and now >= match["ends_at"]:
+                    finish_match(match)
+                    await update_match(match)
+                    return
+                for player in match["players"].values():
+                    if player["alive"] and not player["left"]:
+                        move_player(match, player, delta)
+                        if player["flashlight_on"]:
+                            player["battery"] = max(0.0, player["battery"] - FLASHLIGHT_DRAIN_PER_SECOND * delta)
+                            if player["battery"] <= 0:
+                                player["flashlight_on"] = False
+                        else:
+                            player["battery"] = min(100.0, player["battery"] + FLASHLIGHT_RECHARGE_PER_SECOND * delta)
+                    elif not player["left"] and player["respawn_at"] is not None and now >= player["respawn_at"]:
+                        respawn_player(match, player)
+                match["shots"] = [shot for shot in match["shots"] if shot["expires_at"] > now]
+                await update_match(match)
+    except asyncio.CancelledError:
+        return
 
 
 async def expire_disconnected_player(match, username, disconnected_socket):
@@ -588,7 +905,6 @@ async def expire_disconnected_player(match, username, disconnected_socket):
             if player and player["socket"] is None and player["last_socket"] is disconnected_socket:
                 player["disconnect_task"] = None
                 await mark_player_dead(match, username)
-                await maybe_start_match(match)
                 touch_room(match["room_name"])
                 await delete_room_when_no_active_players(match)
     except asyncio.CancelledError:
@@ -612,6 +928,7 @@ async def game_socket(websocket: WebSocket):
         return
 
     canonical_name, expected_players, _, max_player_count, map_seed, map_layout = room
+    round_duration, respawn_delay = fetch_room_settings(canonical_name)
     is_spectator = username not in expected_players
     touch_room(canonical_name)
     await websocket.accept()
@@ -622,23 +939,22 @@ async def game_socket(websocket: WebSocket):
                 canonical_name,
                 expected_players,
                 map_layout or generate_map(map_seed, max_player_count),
+                round_duration,
+                respawn_delay,
             )
             matches[canonical_name] = match
         match.setdefault("spectators", {})
         if match["status"] == "waiting":
-            # A started room must not fall back to a waiting lobby after a process restart.
+            # A started room must never be presented as a lobby.
             match["status"] = "playing"
             match["room_name"] = canonical_name
-            for player_name in expected_players:
-                match["players"].setdefault(player_name, {
-                    "name": player_name,
-                    "lives": 3,
-                    "alive": True,
-                    "socket": None,
-                    "last_socket": None,
-                    "disconnect_task": None,
-                })
+            for index, player_name in enumerate(expected_players):
+                spawn = (map_layout or {}).get("player_spawns", [])
+                spawn = spawn[index] if index < len(spawn) else (map_layout or generate_map(map_seed, max_player_count))["spawn_points"][index]
+                match["players"].setdefault(player_name, make_player_state(player_name, spawn, (map_layout or {}).get("tile_size", 32)))
         ensure_absent_player_timers(match)
+        if match["status"] == "playing" and (match.get("tick_task") is None or match["tick_task"].done()):
+            match["tick_task"] = asyncio.create_task(match_tick_loop(match))
         if is_spectator:
             previous_socket = match["spectators"].get(username)
             if previous_socket is not None:
@@ -647,17 +963,15 @@ async def game_socket(websocket: WebSocket):
                 except Exception:
                     pass
             match["spectators"][username] = websocket
-            await websocket.send_json({
-                "type": "state",
-                "players": public_players(match),
-                "status": match["status"],
-                "winner": match.get("winner"),
-                "map": match["map"],
-                "spectator": True,
-            })
+            initial_state = match_state(match, include_map=True)
+            initial_state["spectator"] = True
+            await websocket.send_json(initial_state)
         existing_player = match["players"].get(username)
         if is_spectator:
             pass
+        elif existing_player and existing_player.get("left"):
+            await websocket.close(code=4403, reason="You left this match")
+            return
         elif not existing_player and match["status"] != "waiting":
             await websocket.close(code=4409, reason="Match is already in progress")
             return
@@ -674,17 +988,7 @@ async def game_socket(websocket: WebSocket):
             existing_player["disconnect_task"] = None
             existing_player["socket"] = websocket
             existing_player["last_socket"] = None
-            if match["status"] == "waiting":
-                await websocket.send_json({"type": "waiting", "players": public_players(match), "host": match["host"], "map": match["map"]})
-                await broadcast(match, {"type": "waiting", "players": public_players(match), "host": match["host"], "map": match["map"]})
-                await maybe_start_match(match)
-            else:
-                await websocket.send_json({"type": "state", "players": public_players(match), "status": match["status"], "winner": match.get("winner"), "map": match["map"]})
-        else:
-            match["players"][username] = {"name": username, "lives": 3, "alive": True, "socket": websocket, "last_socket": None, "disconnect_task": None}
-            await websocket.send_json({"type": "waiting", "players": public_players(match), "host": match["host"], "map": match["map"]})
-            await broadcast(match, {"type": "waiting", "players": public_players(match), "host": match["host"], "map": match["map"]})
-            await maybe_start_match(match)
+            await websocket.send_json(match_state(match, include_map=True))
 
     try:
         while True:
@@ -702,20 +1006,24 @@ async def game_socket(websocket: WebSocket):
                     await websocket.close(code=4001, reason="This player reconnected elsewhere")
                     return
                 if message.get("type") == "leave":
-                    await mark_player_dead(match, username)
-                    await maybe_start_match(match)
+                    await mark_player_dead(match, username, permanent=True)
                     await delete_room_when_no_active_players(match)
                     await websocket.send_json({"type": "return"})
                     await websocket.close()
                     return
-                if message.get("type") == "hit" and match["status"] == "playing" and player["alive"]:
-                    target = match["players"].get(message.get("target"))
-                    if target and target["alive"] and target is not player:
-                        target["lives"] -= 1
-                        if target["lives"] <= 0:
-                            target["lives"] = 0
-                            target["alive"] = False
-                        await update_match(match)
+                if message.get("type") == "input" and match["status"] == "playing" and player["alive"]:
+                    keys = message.get("keys", [])
+                    if isinstance(keys, list):
+                        player["keys"] = {key for key in keys if key in {"w", "a", "s", "d"}}
+                    try:
+                        aim = float(message.get("aim", player["aim"]))
+                        if math.isfinite(aim):
+                            player["aim"] = aim
+                    except (TypeError, ValueError):
+                        pass
+                    player["flashlight_on"] = bool(message.get("flashlightOn")) and player["battery"] > 0
+                elif message.get("type") == "shoot" and match["status"] == "playing" and player["alive"]:
+                    await shoot(match, player, message.get("angle"))
     except WebSocketDisconnect:
         async with matches_lock:
             player = match["players"].get(username)

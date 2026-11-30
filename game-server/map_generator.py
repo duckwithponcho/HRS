@@ -1,4 +1,4 @@
-"""Deterministic room-and-corridor map generation for Dungeon Arena."""
+"""Deterministic room-and-corridor map generation for Lights Out."""
 
 from collections import deque
 from functools import lru_cache
@@ -7,7 +7,7 @@ import random
 MAP_WIDTH = 80
 MAP_HEIGHT = 60
 TILE_SIZE = 32
-MIN_PLAYERS = 2
+MIN_MAX_PLAYER_COUNT = 2
 MAX_PLAYERS = 10
 MAX_SEED = 2_147_483_647
 MAX_LAYOUT_ATTEMPTS = 32
@@ -17,8 +17,8 @@ ROOM_ATTEMPTS_PER_ROOM = 200
 def validate_map_inputs(seed, max_player_count):
     if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed <= MAX_SEED:
         raise ValueError(f"Seed must be an integer from 0 to {MAX_SEED}.")
-    if isinstance(max_player_count, bool) or not isinstance(max_player_count, int) or not MIN_PLAYERS <= max_player_count <= MAX_PLAYERS:
-        raise ValueError("Maximum players must be an integer from 2 to 10.")
+    if isinstance(max_player_count, bool) or not isinstance(max_player_count, int) or not MIN_MAX_PLAYER_COUNT <= max_player_count <= MAX_PLAYERS:
+        raise ValueError("Maximum player count must be an integer from 2 to 10.")
 
 
 @lru_cache(maxsize=256)
@@ -63,7 +63,7 @@ def generate_map(seed, max_player_count):
             continue
 
         return {
-            "generator_version": 1,
+            "generator_version": 2,
             "seed": seed,
             "max_player_count": max_player_count,
             "width": MAP_WIDTH,

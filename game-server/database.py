@@ -45,13 +45,19 @@ def initialize_database():
                     max_player_count INTEGER NOT NULL DEFAULT 10,
                     map_seed BIGINT NOT NULL DEFAULT 0,
                     map_layout JSONB,
+                    round_duration_seconds INTEGER NOT NULL DEFAULT 60,
+                    respawn_delay_seconds INTEGER NOT NULL DEFAULT 3,
                     CHECK (max_player_count BETWEEN 2 AND 10),
-                    CHECK (map_seed BETWEEN 0 AND 2147483647)
+                    CHECK (map_seed BETWEEN 0 AND 2147483647),
+                    CHECK (round_duration_seconds BETWEEN 0 AND 180),
+                    CHECK (respawn_delay_seconds BETWEEN 0 AND 5)
                 )
             """)
             cursor.execute("ALTER TABLE gameRooms ADD COLUMN IF NOT EXISTS max_player_count INTEGER NOT NULL DEFAULT 10")
             cursor.execute("ALTER TABLE gameRooms ADD COLUMN IF NOT EXISTS map_seed BIGINT NOT NULL DEFAULT 0")
             cursor.execute("ALTER TABLE gameRooms ADD COLUMN IF NOT EXISTS map_layout JSONB")
+            cursor.execute("ALTER TABLE gameRooms ADD COLUMN IF NOT EXISTS round_duration_seconds INTEGER NOT NULL DEFAULT 60 CHECK (round_duration_seconds BETWEEN 0 AND 180)")
+            cursor.execute("ALTER TABLE gameRooms ADD COLUMN IF NOT EXISTS respawn_delay_seconds INTEGER NOT NULL DEFAULT 3 CHECK (respawn_delay_seconds BETWEEN 0 AND 5)")
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS games (
                     id SERIAL PRIMARY KEY,

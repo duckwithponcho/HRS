@@ -60,6 +60,17 @@
                 </div>
 
                 <div class="form-group">
+                    <label for="roundDurationSeconds">ROUND DURATION (SECONDS)</label>
+                    <input id="roundDurationSeconds" name="roundDurationSeconds" type="number" min="0" max="180" step="1" value="60" required>
+                    <small>Set 0 for no round timer.</small>
+                </div>
+
+                <div class="form-group">
+                    <label for="respawnDelaySeconds">RESPAWN DELAY (SECONDS)</label>
+                    <input id="respawnDelaySeconds" name="respawnDelaySeconds" type="number" min="0" max="5" step="1" value="3" required>
+                </div>
+
+                <div class="form-group">
                     <label for="mapSeed">MAP SEED (0–2147483647)</label>
                     <input id="mapSeed" name="mapSeed" type="number" min="0" max="2147483647" step="1" required>
                     <p id="map-preview-status" role="status">Generating seeded map preview…</p>
@@ -100,8 +111,8 @@
     </div>
 
     <!-- Load JavaScript after HTML elements exist -->
-    <script src="/js/map-preview.js?v=20261129-2"></script>
-    <script src="/js/create-room.js?v=20261129-2"></script>
+    <script src="/js/map-preview.js?v=20261129-5"></script>
+    <script src="/js/create-room.js?v=20261129-5"></script>
     <script src="/js/auth.js?v=3"></script>
     <script src="/js/buttonControl.js"></script>
 

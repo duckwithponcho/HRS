@@ -3,25 +3,40 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Dungeon Arena | Match</title>
-    <link rel="stylesheet" href="/css/dungeon-wall.css">
-    <link rel="stylesheet" href="/css/game.css">
+    <title>Lights Out | Match</title>
+    <link rel="stylesheet" href="/css/game.css?v=20261129-5">
 </head>
 <body class="game-body" data-room-name="{{ room_name }}" data-username="{{ username }}" data-spectator="{{ 'true' if is_spectator else 'false' }}">
-    <header class="navbar"><a href="/" class="logo">DUNGEON ARENA</a><span class="nav-username">{{ username }}</span></header>
     <main class="game-shell">
-        <p class="subtitle">MATCH ARENA</p>
-        <h1 id="match-heading">Connecting…</h1>
-        <p id="match-message" role="status">Joining authenticated game session.</p>
-        <section id="players" class="player-list" aria-live="polite"></section>
-        <section id="hit-controls" class="hit-controls" aria-label="Hit a player"></section>
-        <h2>FROZEN MAP LAYOUT</h2>
-        <div class="map-preview-wrap">
-            <canvas id="match-map-preview" aria-label="Frozen match map"></canvas>
-        </div>
-        <button id="leave-match" class="enter-button" type="button">LEAVE MATCH</button>
+        <header class="match-header">
+            <div>
+                <p class="eyebrow">LIGHTS OUT</p>
+                <h1 id="match-heading">Connecting…</h1>
+                <p id="match-message" role="status">Joining the match.</p>
+            </div>
+            <div class="match-clock" aria-live="polite">
+                <span>ROUND</span>
+                <strong id="round-clock">--:--</strong>
+            </div>
+        </header>
+
+        <section id="match-hud" class="match-hud" aria-live="polite">
+            <div class="own-stats"><span>HEALTH</span><strong id="own-health">—</strong></div>
+            <div class="own-stats"><span>KILLS</span><strong id="own-kills">0</strong></div>
+            <div class="own-stats battery-stat"><span>FLASHLIGHT BATTERY</span><strong id="own-battery">—</strong><div class="battery-track"><i id="battery-fill"></i></div></div>
+            <p class="control-hint" id="control-hint">WASD move · Mouse aim · Left click fire · Right click flashlight</p>
+        </section>
+
+        <section id="phaser-stage" class="phaser-stage" aria-label="Lights Out game field"></section>
+
+        <section class="scoreboard-wrap">
+            <h2>PLAYERS</h2>
+            <section id="players" class="player-list" aria-live="polite"></section>
+        </section>
+
+        <button id="leave-match" type="button">LEAVE MATCH</button>
     </main>
-    <script src="/js/map-preview.js?v=20261129-2"></script>
-    <script src="/js/game.js?v=20261129-2"></script>
+    <script src="/js/phaser.min.js"></script>
+    <script src="/js/game.js?v=20261129-6"></script>
 </body>
 </html>

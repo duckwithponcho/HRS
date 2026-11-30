@@ -29,10 +29,10 @@
         }
     }
 
-    function drawPreview(canvas) {
+    function drawPreview(canvas, players) {
         const key = `${canvas.dataset.seed}:${canvas.dataset.maxPlayerCount}`;
         if (mapCache.has(key)) {
-            window.drawDungeonMapPreview(canvas, mapCache.get(key));
+            window.drawDungeonMapPreview(canvas, mapCache.get(key), players);
             return;
         }
         const params = new URLSearchParams({ seed: canvas.dataset.seed, maxPlayerCount: canvas.dataset.maxPlayerCount });
@@ -43,7 +43,7 @@
             })
             .then(map => {
                 mapCache.set(key, map);
-                if (canvas.isConnected) window.drawDungeonMapPreview(canvas, map);
+                if (canvas.isConnected) window.drawDungeonMapPreview(canvas, map, players);
             })
             .catch(() => {
                 if (!canvas.isConnected) return;
@@ -105,7 +105,7 @@
                 card.append(form);
             }
             grid.append(card);
-            drawPreview(canvas);
+            drawPreview(canvas, room.players);
         });
     }
 
