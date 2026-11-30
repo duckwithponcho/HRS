@@ -23,7 +23,20 @@ load_dotenv()
 async def lifespan(app: FastAPI):
     wait_for_public_key()
     database.initialize_database()
-    yield
+    with database.get_connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT roomName FROM gameRooms")
+            for (room_name,) in cursor.fetchall():
+                touch_room(room_name)
+    cleanup_task = asyncio.create_task(cleanup_idle_rooms())
+    try:
+        yield
+    finally:
+        cleanup_task.cancel()
+        try:
+            await cleanup_task
+        except asyncio.CancelledError:
+            pass
 
 
 app = FastAPI(lifespan=lifespan)
@@ -37,6 +50,114 @@ templates = Jinja2Templates(directory="pages")
 matches = {}
 matches_lock = asyncio.Lock()
 RECONNECT_GRACE_SECONDS = 30
+ROOM_IDLE_SECONDS = 60
+ROOM_CLEANUP_INTERVAL_SECONDS = 15
+room_last_activity = {}
+
+
+def touch_room(room_name):
+    room_last_activity[room_name] = time.monotonic()
+
+
+def make_started_match(room_name, players, layout):
+    roster = {
+        name: {
+            "name": name,
+            "lives": 3,
+            "alive": True,
+            "socket": None,
+            "last_socket": None,
+            "disconnect_task": None,
+        }
+        for name in players
+    }
+    return {
+        "room_name": room_name,
+        "status": "playing",
+        "host": players[0],
+        "expected_players": list(players),
+        "players": roster,
+        "spectators": {},
+        "winner": None,
+        "map": layout,
+    }
+
+
+def ensure_absent_player_timers(match):
+    for name, player in match["players"].items():
+        if player["alive"] and player["socket"] is None and player.get("disconnect_task") is None:
+            player["last_socket"] = object()
+            player["disconnect_task"] = asyncio.create_task(
+                expire_disconnected_player(match, name, player["last_socket"])
+            )
+
+
+async def delete_room_when_no_active_players(match):
+    if any(player.get("socket") is not None or player.get("disconnect_task") is not None
+           for player in match["players"].values()):
+        return False
+    for socket in match.get("spectators", {}).values():
+        try:
+            await socket.close(code=4002, reason="No active players remain")
+        except Exception:
+            pass
+    with database.get_connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute("DELETE FROM gameRooms WHERE roomName = %s", (match["room_name"],))
+    matches.pop(match["room_name"], None)
+    room_last_activity.pop(match["room_name"], None)
+    return True
+
+
+async def cleanup_idle_rooms():
+    while True:
+        await asyncio.sleep(ROOM_CLEANUP_INTERVAL_SECONDS)
+        now = time.monotonic()
+        try:
+            with database.get_connection() as conn:
+                with conn.cursor() as cursor:
+                    cursor.execute("SELECT roomName, playerNames FROM gameRooms")
+                    rooms = cursor.fetchall()
+        except Exception:
+            continue
+
+        stale_rooms = []
+        async with matches_lock:
+            for room_name, players in rooms:
+                match = matches.get(room_name)
+                has_active_player = bool(match and any(
+                    player.get("socket") is not None or player.get("disconnect_task") is not None
+                    for player in match["players"].values()
+                ))
+                last_activity = room_last_activity.get(room_name)
+                is_idle = not players or (
+                    not has_active_player
+                    and (last_activity is None or now - last_activity >= ROOM_IDLE_SECONDS)
+                )
+                if is_idle:
+                    stale_rooms.append(room_name)
+
+            if stale_rooms:
+                try:
+                    with database.get_connection() as conn:
+                        with conn.cursor() as cursor:
+                            for room_name in stale_rooms:
+                                cursor.execute("DELETE FROM gameRooms WHERE roomName = %s", (room_name,))
+                except Exception:
+                    continue
+                for room_name in stale_rooms:
+                    match = matches.pop(room_name, None)
+                    if match:
+                        for player in match["players"].values():
+                            task = player.get("disconnect_task")
+                            if task:
+                                task.cancel()
+                        for socket in match.get("spectators", {}).values():
+                            try:
+                                await socket.close(code=4002, reason="Room expired")
+                            except Exception:
+                                pass
+                    room_last_activity.pop(room_name, None)
 
 
 def current_payload(request: Request):
@@ -114,13 +235,31 @@ async def lobby(request: Request):
             cursor.execute("SELECT roomName, playerNames, gameStarted, max_player_count, map_seed FROM gameRooms ORDER BY CARDINALITY(playerNames) DESC")
             rooms = cursor.fetchall()
     rooms = [
-        (*room, generate_map(room[4], room[3]), bool(
-            room[0] in matches
-            and matches[room[0]]["players"].get(current_username(request), {}).get("alive") is False
-        ))
+        (*room, matches.get(room[0], {}).get("status"))
         for room in rooms
     ]
     return templates.TemplateResponse(request=request, name="lobby.html", context={"username": current_username(request), "rooms": rooms})
+
+
+@app.get("/api/lobby/rooms")
+async def lobby_rooms():
+    with database.get_connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT roomName, playerNames, gameStarted, max_player_count, map_seed FROM gameRooms ORDER BY CARDINALITY(playerNames) DESC")
+            rows = cursor.fetchall()
+    return {
+        "rooms": [
+            {
+                "roomName": room[0],
+                "players": room[1],
+                "gameStarted": room[2],
+                "maxPlayerCount": room[3],
+                "mapSeed": room[4],
+                "matchStatus": matches.get(room[0], {}).get("status"),
+            }
+            for room in rows
+        ]
+    }
 
 
 @app.get("/create-room")
@@ -155,6 +294,7 @@ async def create_room(request: Request):
                 "INSERT INTO gameRooms (roomName, playerNames, max_player_count, map_seed) VALUES (%s, %s, %s, %s)",
                 (room_name, [username], max_player_count, map_seed),
             )
+    touch_room(room_name)
     return RedirectResponse(url=f"/your-room?roomName={quote(room_name)}", status_code=303)
 
 
@@ -179,6 +319,7 @@ async def join_room(request: Request):
                     raise HTTPException(status_code=409, detail="This room is full")
                 players.append(username)
                 cursor.execute("UPDATE gameRooms SET playerNames = %s WHERE roomName = %s", (players, canonical_name))
+    touch_room(canonical_name)
     return RedirectResponse(url=f"/your-room?roomName={quote(canonical_name)}", status_code=303)
 
 
@@ -190,6 +331,7 @@ async def your_room(request: Request, roomName: str):
     room = fetch_room(roomName)
     if not room or username not in room[1]:
         return RedirectResponse(url="/lobby", status_code=303)
+    touch_room(room[0])
     canonical_name, player_names, game_started, max_player_count, map_seed, _ = room
     if game_started:
         if matches.get(canonical_name, {}).get("status") == "finished":
@@ -209,6 +351,7 @@ async def your_room(request: Request, roomName: str):
 @app.get("/api/room/status")
 async def room_status(request: Request, roomName: str):
     username = require_username(request)
+    touch_room(roomName)
     room = fetch_room(roomName)
     if not room or username not in room[1]:
         raise HTTPException(status_code=404, detail="Room not found")
@@ -254,6 +397,26 @@ async def start_room(request: Request, _: None = Depends(verify_xsrf_token)):
                 "UPDATE gameRooms SET gameStarted = TRUE, map_layout = %s WHERE roomName = %s",
                 (Jsonb(layout), canonical_name),
             )
+    touch_room(canonical_name)
+    async with matches_lock:
+        match = matches.get(canonical_name)
+        if match is None:
+            match = make_started_match(canonical_name, players, layout)
+            matches[canonical_name] = match
+        else:
+            match["room_name"] = canonical_name
+            match["status"] = "playing"
+            match["expected_players"] = list(players)
+            for player_name in players:
+                match["players"].setdefault(player_name, {
+                    "name": player_name,
+                    "lives": 3,
+                    "alive": True,
+                    "socket": None,
+                    "last_socket": None,
+                    "disconnect_task": None,
+                })
+        ensure_absent_player_timers(match)
     return {"started": True, "roomName": canonical_name}
 
 
@@ -302,8 +465,23 @@ async def leave_room(request: Request, _: None = Depends(verify_xsrf_token)):
             remaining = [player for player in players if player != username]
             if remaining:
                 cursor.execute("UPDATE gameRooms SET playerNames = %s WHERE roomName = %s", (remaining, canonical_name))
+                touch_room(canonical_name)
             else:
                 cursor.execute("DELETE FROM gameRooms WHERE roomName = %s", (canonical_name,))
+                room_last_activity.pop(canonical_name, None)
+    if not remaining:
+        async with matches_lock:
+            stale_match = matches.pop(canonical_name, None)
+            if stale_match:
+                for player in stale_match["players"].values():
+                    task = player.get("disconnect_task")
+                    if task:
+                        task.cancel()
+                for socket in stale_match.get("spectators", {}).values():
+                    try:
+                        await socket.close(code=4002, reason="Room was removed")
+                    except Exception:
+                        pass
     return {"left": True}
 
 
@@ -313,13 +491,16 @@ async def game_page(request: Request, roomName: str):
     if not username:
         return RedirectResponse(url="/login", status_code=303)
     room = fetch_room(roomName)
-    if not room or username not in room[1]:
+    if not room:
         return RedirectResponse(url="/lobby", status_code=303)
     if not room[2]:
+        if username not in room[1]:
+            return RedirectResponse(url="/lobby", status_code=303)
         return RedirectResponse(url=f"/your-room?roomName={quote(room[0])}", status_code=303)
     return templates.TemplateResponse(request=request, name="game.html", context={
         "username": username,
         "room_name": room[0],
+        "is_spectator": username not in room[1],
     })
 
 
@@ -328,14 +509,24 @@ def public_players(match):
 
 
 async def broadcast(match, message):
-    for username, player in list(match["players"].items()):
-        socket = player.get("socket")
+    recipients = [
+        (username, player.get("socket"), player)
+        for username, player in list(match["players"].items())
+    ] + [
+        (username, socket, None)
+        for username, socket in list(match.get("spectators", {}).items())
+    ]
+    for username, socket, player in recipients:
         if socket:
             try:
                 await socket.send_json(message)
             except Exception:
+                if player is None:
+                    match.get("spectators", {}).pop(username, None)
+                    continue
                 player["socket"] = None
                 player["last_socket"] = socket
+                touch_room(match["room_name"])
                 task = player.get("disconnect_task")
                 if task:
                     task.cancel()
@@ -398,6 +589,8 @@ async def expire_disconnected_player(match, username, disconnected_socket):
                 player["disconnect_task"] = None
                 await mark_player_dead(match, username)
                 await maybe_start_match(match)
+                touch_room(match["room_name"])
+                await delete_room_when_no_active_players(match)
     except asyncio.CancelledError:
         return
 
@@ -411,29 +604,64 @@ async def game_socket(websocket: WebSocket):
         return
     username = payload["sub"]
     room = fetch_room(room_name) if room_name else None
-    if not room or username not in room[1]:
-        await websocket.close(code=4403, reason="Not a member of this room")
+    if not room or (username not in room[1] and not room[2]):
+        await websocket.close(code=4403, reason="This match is not available to spectate")
         return
     if not room[2]:
         await websocket.close(code=4409, reason="The host has not started this room")
         return
 
     canonical_name, expected_players, _, max_player_count, map_seed, map_layout = room
+    is_spectator = username not in expected_players
+    touch_room(canonical_name)
     await websocket.accept()
     async with matches_lock:
-        match = matches.setdefault(canonical_name, {
-            "status": "waiting",
-            "host": expected_players[0],
-            "expected_players": list(expected_players),
-            "players": {},
-            "winner": None,
-            "map": map_layout or generate_map(map_seed, max_player_count),
-        })
+        match = matches.get(canonical_name)
+        if match is None:
+            match = make_started_match(
+                canonical_name,
+                expected_players,
+                map_layout or generate_map(map_seed, max_player_count),
+            )
+            matches[canonical_name] = match
+        match.setdefault("spectators", {})
+        if match["status"] == "waiting":
+            # A started room must not fall back to a waiting lobby after a process restart.
+            match["status"] = "playing"
+            match["room_name"] = canonical_name
+            for player_name in expected_players:
+                match["players"].setdefault(player_name, {
+                    "name": player_name,
+                    "lives": 3,
+                    "alive": True,
+                    "socket": None,
+                    "last_socket": None,
+                    "disconnect_task": None,
+                })
+        ensure_absent_player_timers(match)
+        if is_spectator:
+            previous_socket = match["spectators"].get(username)
+            if previous_socket is not None:
+                try:
+                    await previous_socket.close(code=4001, reason="Reconnected in another tab")
+                except Exception:
+                    pass
+            match["spectators"][username] = websocket
+            await websocket.send_json({
+                "type": "state",
+                "players": public_players(match),
+                "status": match["status"],
+                "winner": match.get("winner"),
+                "map": match["map"],
+                "spectator": True,
+            })
         existing_player = match["players"].get(username)
-        if not existing_player and match["status"] != "waiting":
+        if is_spectator:
+            pass
+        elif not existing_player and match["status"] != "waiting":
             await websocket.close(code=4409, reason="Match is already in progress")
             return
-        if existing_player:
+        elif existing_player:
             previous_socket = existing_player.get("socket")
             if previous_socket is not None:
                 try:
@@ -463,12 +691,20 @@ async def game_socket(websocket: WebSocket):
             message = await websocket.receive_json()
             async with matches_lock:
                 player = match["players"].get(username)
+                if is_spectator and match["spectators"].get(username) is websocket:
+                    if message.get("type") == "leave":
+                        match["spectators"].pop(username, None)
+                        await websocket.send_json({"type": "return"})
+                        await websocket.close()
+                        return
+                    continue
                 if not player or player["socket"] is not websocket:
                     await websocket.close(code=4001, reason="This player reconnected elsewhere")
                     return
                 if message.get("type") == "leave":
                     await mark_player_dead(match, username)
                     await maybe_start_match(match)
+                    await delete_room_when_no_active_players(match)
                     await websocket.send_json({"type": "return"})
                     await websocket.close()
                     return
@@ -486,9 +722,12 @@ async def game_socket(websocket: WebSocket):
             if player and player["socket"] is websocket:
                 player["socket"] = None
                 player["last_socket"] = websocket
+                touch_room(match["room_name"])
                 player["disconnect_task"] = asyncio.create_task(
                     expire_disconnected_player(match, username, websocket)
                 )
+            elif match.get("spectators", {}).get(username) is websocket:
+                match["spectators"].pop(username, None)
 
 
 def wait_for_public_key():

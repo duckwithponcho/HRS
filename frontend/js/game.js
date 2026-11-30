@@ -1,5 +1,6 @@
 (() => {
     const { roomName, username } = document.body.dataset;
+    const isSpectator = document.body.dataset.spectator === "true";
     const heading = document.getElementById("match-heading");
     const message = document.getElementById("match-message");
     const playersEl = document.getElementById("players");
@@ -29,7 +30,7 @@
             return card;
         }));
         controls.replaceChildren();
-        if (status === "playing" && self?.alive) {
+        if (!isSpectator && status === "playing" && self?.alive) {
             playerList.filter(p => p.alive && p.name !== username).forEach(player => {
                 const button = document.createElement("button");
                 button.className = "hit-button";
@@ -57,11 +58,15 @@
             if (data.map) window.drawDungeonMapPreview(mapCanvas, data.map, playerList);
             const current = playerList.find(player => player.name === username);
             if (status === "playing") {
-                heading.textContent = "Fight!";
-                message.textContent = current && !current.alive ? "You are eliminated. Watch the match or leave." : "Choose a player to hit. Each player can take three hits.";
+                heading.textContent = isSpectator ? "Watching game" : "Fight!";
+                message.textContent = isSpectator
+                    ? "You are watching as a spectator. View the map and player list."
+                    : current && !current.alive
+                        ? "You are eliminated. Watch the match or leave."
+                        : "Choose a player to hit. Each player can take three hits.";
             } else if (status === "finished") {
                 heading.textContent = data.winner ? `${data.winner} wins!` : "Match over";
-                message.textContent = "The match is over. Leave to return home.";
+                message.textContent = isSpectator ? "The match is over. Leave to return to the lobby." : "The match is over. Leave to return to the lobby.";
             }
         } else if (data.type === "return") {
             location.assign("/lobby");
@@ -72,6 +77,7 @@
     socket.addEventListener("close", event => {
         if (leaving) location.assign("/lobby");
         else if (event.code === 4401) location.assign("/login");
+        else if (event.code === 4002 || event.code === 4403) location.assign("/lobby");
         else if (event.code === 4409) { heading.textContent = "Lobby unavailable"; message.textContent = "This lobby has started, is full, or you are already connected."; }
         else if (status !== "finished") message.textContent = "Connection ended. Reload to reconnect.";
     });

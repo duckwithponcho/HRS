@@ -7,7 +7,7 @@
     <link rel="stylesheet" href="/css/dungeon-wall.css">
     <link rel="stylesheet" href="/css/game.css">
 </head>
-<body class="game-body" data-room-name="{{ room_name }}" data-username="{{ username }}">
+<body class="game-body" data-room-name="{{ room_name }}" data-username="{{ username }}" data-spectator="{{ 'true' if is_spectator else 'false' }}">
     <header class="navbar"><a href="/" class="logo">DUNGEON ARENA</a><span class="nav-username">{{ username }}</span></header>
     <main class="game-shell">
         <p class="subtitle">MATCH ARENA</p>
