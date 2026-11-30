@@ -58,6 +58,8 @@ PLAYER_RADIUS = 9.0
 PLAYER_MAX_HEALTH = 3
 SHOT_RANGE = 32 * 12
 SHOT_STEP = 4
+SHOT_SPEED = 900.0
+SHOT_RADIUS = 3.0
 SHOT_COOLDOWN_SECONDS = 0.30
 FLASHLIGHT_DRAIN_PER_SECOND = 24.0
 FLASHLIGHT_RECHARGE_PER_SECOND = 10.0
@@ -120,7 +122,9 @@ def make_started_match(room_name, players, layout, round_duration_seconds=60, re
         "ends_at": now + round_duration_seconds if round_duration_seconds else None,
         "tick_task": None,
         "state_sequence": 0,
-        "shots": [],
+        "next_bullet_id": 1,
+        "bullets": [],
+        "bullet_trails": [],
     }
 
 
@@ -647,12 +651,26 @@ def public_players(match):
 
 
 def match_state(match, include_map=False):
+    now = time.monotonic()
     remaining = max(0, int(match["ends_at"] - time.monotonic() + 0.999)) if match.get("ends_at") else None
     winners = match.get("winners", [])
     state = {
         "type": "state",
         "sequence": match.get("state_sequence", 0),
         "players": public_players(match),
+        "bullets": [
+            {"id": bullet["id"], "shooter": bullet["shooter"], "x": round(bullet["x"], 1), "y": round(bullet["y"], 1)}
+            for bullet in match.get("bullets", [])
+        ],
+        "shotTrails": [
+            {
+                "x1": round(trail["x1"], 1), "y1": round(trail["y1"], 1),
+                "x2": round(trail["x2"], 1), "y2": round(trail["y2"], 1),
+                "shooter": trail["shooter"],
+                "remainingMs": max(0, round((trail["expires_at"] - now) * 1000)),
+            }
+            for trail in match.get("bullet_trails", []) if trail["expires_at"] > now
+        ],
         "status": match["status"],
         "remainingSeconds": remaining,
         "winner": winners[0] if len(winners) == 1 else None,
@@ -815,26 +833,6 @@ def respawn_player(match, player):
     player["flashlight_on"] = False
 
 
-def raycast_shot(match, shooter, angle):
-    x1, y1 = shooter["x"], shooter["y"]
-    endpoint = (x1, y1)
-    hit_player = None
-    for distance in range(SHOT_STEP, SHOT_RANGE + 1, SHOT_STEP):
-        x = x1 + math.cos(angle) * distance
-        y = y1 + math.sin(angle) * distance
-        if tile_at_world(match, x, y) != ".":
-            break
-        endpoint = (x, y)
-        hit_player = next((
-            target for target in match["players"].values()
-            if target is not shooter and target["alive"]
-            and (target["x"] - x) ** 2 + (target["y"] - y) ** 2 <= (PLAYER_RADIUS + SHOT_STEP) ** 2
-        ), None)
-        if hit_player:
-            break
-    return endpoint, hit_player
-
-
 async def shoot(match, shooter, angle):
     now = time.monotonic()
     if not shooter["alive"] or shooter["left"] or now < shooter["next_shot_at"]:
@@ -847,25 +845,74 @@ async def shoot(match, shooter, angle):
     if not math.isfinite(angle):
         return
     shooter["aim"] = angle
-    endpoint, target = raycast_shot(match, shooter, angle)
-    event = {"type": "shot", "shooter": shooter["name"], "x1": shooter["x"], "y1": shooter["y"], "x2": endpoint[0], "y2": endpoint[1]}
-    for player in match["players"].values():
-        socket = player.get("socket")
-        if socket and player["alive"] and math.hypot(player["x"] - shooter["x"], player["y"] - shooter["y"]) <= 32 * 14:
-            try:
-                await socket.send_json(event)
-            except Exception:
-                pass
-    if target:
-        target["health"] -= 1
-        if target["health"] <= 0:
-            target["health"] = 0
-            target["alive"] = False
-            target["respawn_at"] = now + match["respawn_delay_seconds"]
-            target["keys"] = set()
-            target["flashlight_on"] = False
-            shooter["kills"] += 1
+    bullet_id = match.get("next_bullet_id", 1)
+    match["next_bullet_id"] = bullet_id + 1
+    match.setdefault("bullets", []).append({
+        "id": bullet_id,
+        "owner": shooter["name"],
+        "shooter": shooter["name"],
+        "x": shooter["x"],
+        "y": shooter["y"],
+        "angle": angle,
+        "distance": 0.0,
+    })
     await update_match(match)
+
+
+def advance_bullets(match, delta, now):
+    survivors = []
+    new_trails = []
+    max_travel = SHOT_SPEED * delta
+    for bullet in match.get("bullets", []):
+        start_x, start_y = bullet["x"], bullet["y"]
+        remaining_range = SHOT_RANGE - bullet["distance"]
+        travel = min(max_travel, remaining_range)
+        steps = max(1, math.ceil(travel / SHOT_STEP))
+        step_distance = travel / steps
+        removed = False
+
+        for _ in range(steps):
+            next_x = bullet["x"] + math.cos(bullet["angle"]) * step_distance
+            next_y = bullet["y"] + math.sin(bullet["angle"]) * step_distance
+            if tile_at_world(match, next_x, next_y) != ".":
+                removed = True
+                break
+
+            bullet["x"], bullet["y"] = next_x, next_y
+            bullet["distance"] += step_distance
+            target = next((
+                player for player in match["players"].values()
+                if player["name"] != bullet["owner"] and player["alive"] and not player["left"]
+                and (player["x"] - next_x) ** 2 + (player["y"] - next_y) ** 2 <= (PLAYER_RADIUS + SHOT_RADIUS) ** 2
+            ), None)
+            if target:
+                target["health"] -= 1
+                if target["health"] <= 0:
+                    target["health"] = 0
+                    target["alive"] = False
+                    target["respawn_at"] = now + match["respawn_delay_seconds"]
+                    target["keys"] = set()
+                    target["flashlight_on"] = False
+                    shooter = match["players"].get(bullet["owner"])
+                    if shooter and not shooter["left"]:
+                        shooter["kills"] += 1
+                removed = True
+                break
+
+        if bullet["x"] != start_x or bullet["y"] != start_y:
+            new_trails.append({
+                "x1": start_x, "y1": start_y,
+                "x2": bullet["x"], "y2": bullet["y"],
+                "shooter": bullet["shooter"],
+                "expires_at": now + 0.14,
+            })
+        if not removed and bullet["distance"] < SHOT_RANGE:
+            survivors.append(bullet)
+
+    match["bullets"] = survivors
+    match["bullet_trails"] = [
+        trail for trail in match.get("bullet_trails", []) if trail["expires_at"] > now
+    ] + new_trails
 
 
 async def match_tick_loop(match):
@@ -894,7 +941,7 @@ async def match_tick_loop(match):
                             player["battery"] = min(100.0, player["battery"] + FLASHLIGHT_RECHARGE_PER_SECOND * delta)
                     elif not player["left"] and player["respawn_at"] is not None and now >= player["respawn_at"]:
                         respawn_player(match, player)
-                match["shots"] = [shot for shot in match["shots"] if shot["expires_at"] > now]
+                advance_bullets(match, delta, now)
                 await update_match(match)
     except asyncio.CancelledError:
         return

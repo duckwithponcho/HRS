@@ -1,6 +1,8 @@
 (() => {
     const { roomName, username } = document.body.dataset;
     const isSpectator = document.body.dataset.spectator === "true";
+    const FLASHLIGHT_RANGE_TILES = 9;
+    const FLASHLIGHT_CONE_DEGREES = 30;
     const stage = document.getElementById("phaser-stage");
     const heading = document.getElementById("match-heading");
     const message = document.getElementById("match-message");
@@ -12,7 +14,7 @@
     const batteryEl = document.getElementById("own-battery");
     const batteryFill = document.getElementById("battery-fill");
     const hint = document.getElementById("control-hint");
-    const selfMarker = document.getElementById("self-marker");
+    // const selfMarker = document.getElementById("self-marker");
     const connectionStatus = document.getElementById("connection-status");
     const socketProtocol = location.protocol === "https:" ? "wss:" : "ws:";
     let socket = null;
@@ -41,7 +43,7 @@
         batteryFill.style.width = `${me ? me.battery : 0}%`;
         const fullMap = isSpectator || !me || !me.alive || data.status === "finished";
         hint.hidden = fullMap;
-        selfMarker.hidden = isSpectator || !me || !me.alive || data.status !== "playing";
+        // selfMarker.hidden = isSpectator || !me || !me.alive || data.status !== "playing";
 
         playersEl.replaceChildren(...playerList.map(player => {
             const card = document.createElement("article");
@@ -83,7 +85,8 @@
             constructor() {
                 super("arena");
                 this.entities = new Map();
-                this.shots = [];
+                this.bullets = [];
+                this.shotTrails = [];
                 this.flashlightOn = false;
                 this.lastInputAt = 0;
                 this.lastState = null;
@@ -96,7 +99,8 @@
             create() {
                 scene = this;
                 this.mapGraphics = this.add.graphics();
-                this.effectGraphics = this.add.graphics().setDepth(5);
+                this.wallGraphics = this.add.graphics().setDepth(8);
+                this.effectGraphics = this.add.graphics().setDepth(9);
                 this.drawMap();
                 this.cameras.main.setBounds(0, 0, matchMap.width * matchMap.tile_size, matchMap.height * matchMap.tile_size);
                 this.input.mouse.disableContextMenu();
@@ -158,7 +162,7 @@
 
             resizeOverlay() {
                 if (!this.overlay || !this.overlayContext) return;
-                const rect = stage.getBoundingClientRect();
+                const rect = this.overlay.getBoundingClientRect();
                 const ratio = window.devicePixelRatio || 1;
                 this.overlay.width = Math.max(1, Math.round(rect.width * ratio));
                 this.overlay.height = Math.max(1, Math.round(rect.height * ratio));
@@ -169,6 +173,12 @@
                 if (!data || !data.players) return;
                 this.lastState = data;
                 playerList = data.players;
+                const receivedAt = performance.now();
+                this.bullets = data.bullets || [];
+                this.shotTrails = (data.shotTrails || []).map(trail => ({
+                    ...trail,
+                    expiresAt: receivedAt + Math.max(0, trail.remainingMs || 0),
+                }));
                 for (const player of playerList) {
                     let entity = this.entities.get(player.name);
                     if (!entity) {
@@ -189,6 +199,7 @@
                 }
                 this.flashlightOn = this.self()?.flashlightOn || false;
                 this.refreshCameraMode();
+                this.renderShots();
                 this.renderLighting();
             }
 
@@ -260,21 +271,162 @@
                 socket.send(JSON.stringify({ type: "input", keys: this.keyList(), aim, flashlightOn: this.flashlightOn }));
             }
 
-            receiveShot(shot) {
-                this.shots.push({ ...shot, expiresAt: performance.now() + 180 });
-                this.renderShots();
-                this.renderLighting();
-            }
-
             renderShots() {
                 this.effectGraphics.clear();
                 const now = performance.now();
-                this.shots = this.shots.filter(shot => shot.expiresAt > now);
-                for (const shot of this.shots) {
-                    this.effectGraphics.lineStyle(9, 0xf4f5be, 0.18);
-                    this.effectGraphics.lineBetween(shot.x1, shot.y1, shot.x2, shot.y2);
-                    this.effectGraphics.lineStyle(2, 0xf5ffbe, 0.9);
-                    this.effectGraphics.lineBetween(shot.x1, shot.y1, shot.x2, shot.y2);
+                this.shotTrails = this.shotTrails.filter(trail => trail.expiresAt > now);
+                const zoom = this.cameras.main.zoom || 1;
+                for (const trail of this.shotTrails) {
+                    const fade = Phaser.Math.Clamp((trail.expiresAt - now) / 140, 0.12, 1);
+                    this.effectGraphics.lineStyle(10 / zoom, 0xbac9c9, 0.18 * fade);
+                    this.effectGraphics.lineBetween(trail.x1, trail.y1, trail.x2, trail.y2);
+                    this.effectGraphics.lineStyle(3 / zoom, 0xf2ffd2, 0.95 * fade);
+                    this.effectGraphics.lineBetween(trail.x1, trail.y1, trail.x2, trail.y2);
+                }
+                for (const bullet of this.bullets) {
+                    this.effectGraphics.fillStyle(0xf5ffd6, 1);
+                    this.effectGraphics.fillCircle(bullet.x, bullet.y, 4 / zoom);
+                    this.effectGraphics.fillStyle(0xc1e4d8, 0.35);
+                    this.effectGraphics.fillCircle(bullet.x, bullet.y, 9 / zoom);
+                }
+            }
+
+            renderNearbyWalls(fromX, fromY, player) {
+                this.wallGraphics.clear();
+                if (this.isFullMap()) return new Map();
+                const size = matchMap.tile_size;
+                const walls = new Map();
+                for (let y = Math.max(0, fromY - 2); y <= Math.min(matchMap.height - 1, fromY + 2); y += 1) {
+                    for (let x = Math.max(0, fromX - 2); x <= Math.min(matchMap.width - 1, fromX + 2); x += 1) {
+                        if (matchMap.tiles[y][x] !== "#") continue;
+                        const centerX = (x + 0.5) * size;
+                        const centerY = (y + 0.5) * size;
+                        if (Math.hypot(centerX - player.x, centerY - player.y) / size >= 1.5) continue;
+                        if (!this.tileLineClear(fromX, fromY, x, y)) continue;
+                        walls.set(`${x},${y}`, {
+                            x,
+                            y,
+                            lit: false,
+                            faces: new Set(["left", "right", "top", "bottom"]),
+                        });
+                    }
+                }
+                return walls;
+            }
+
+            raycastWall(originX, originY, angle, maxDistance) {
+                const size = matchMap.tile_size;
+                const directionX = Math.cos(angle);
+                const directionY = Math.sin(angle);
+                let tileX = Math.floor(originX / size);
+                let tileY = Math.floor(originY / size);
+                const stepX = directionX < 0 ? -1 : 1;
+                const stepY = directionY < 0 ? -1 : 1;
+                const deltaX = directionX === 0 ? Infinity : Math.abs(size / directionX);
+                const deltaY = directionY === 0 ? Infinity : Math.abs(size / directionY);
+                let sideX = directionX === 0 ? Infinity : (directionX > 0
+                    ? ((tileX + 1) * size - originX) / directionX
+                    : (originX - tileX * size) / -directionX);
+                let sideY = directionY === 0 ? Infinity : (directionY > 0
+                    ? ((tileY + 1) * size - originY) / directionY
+                    : (originY - tileY * size) / -directionY);
+
+                while (Math.min(sideX, sideY) <= maxDistance) {
+                    let distance;
+                    let face;
+                    if (sideX < sideY) {
+                        distance = sideX;
+                        sideX += deltaX;
+                        tileX += stepX;
+                        face = stepX > 0 ? "left" : "right";
+                    } else {
+                        distance = sideY;
+                        sideY += deltaY;
+                        tileY += stepY;
+                        face = stepY > 0 ? "top" : "bottom";
+                    }
+                    if (matchMap.tiles[tileY]?.[tileX] !== ".") {
+                        return {
+                            x: originX + directionX * distance,
+                            y: originY + directionY * distance,
+                            distance,
+                            tileX,
+                            tileY,
+                            face,
+                        };
+                    }
+                }
+                return null;
+            }
+
+            collectFlashlightWalls(originX, originY, aimAngle) {
+                const nearWalls = new Map();
+                const litWalls = new Map();
+                const halfAngle = (FLASHLIGHT_CONE_DEGREES * Math.PI / 180) / 2;
+                const range = FLASHLIGHT_RANGE_TILES * matchMap.tile_size;
+                const previewRange = range + matchMap.tile_size * 0.5;
+                const rayCount = 120;
+                const conePoints = [];
+
+                for (let index = 0; index <= rayCount; index += 1) {
+                    const angle = aimAngle - halfAngle + (2 * halfAngle * index) / rayCount;
+                    const hit = this.raycastWall(originX, originY, angle, previewRange);
+                    const distance = hit && hit.distance <= range ? hit.distance : range;
+                    conePoints.push({
+                        x: originX + Math.cos(angle) * distance,
+                        y: originY + Math.sin(angle) * distance,
+                    });
+                    if (!hit) continue;
+
+                    const key = `${hit.tileX},${hit.tileY}`;
+                    if (!nearWalls.has(key)) nearWalls.set(key, { x: hit.tileX, y: hit.tileY, faces: new Set(), lit: false });
+                    const wall = nearWalls.get(key);
+                    wall.faces.add(hit.face);
+                    if (hit.distance <= range) {
+                        wall.lit = true;
+                        litWalls.set(key, wall);
+                    }
+                }
+                return { nearWalls, litWalls, conePoints };
+            }
+
+            collectAmbientLight(originX, originY, maxDistance) {
+                const points = [];
+                const rayCount = 96;
+                for (let index = 0; index <= rayCount; index += 1) {
+                    const angle = (2 * Math.PI * index) / rayCount;
+                    const hit = this.raycastWall(originX, originY, angle, maxDistance);
+                    const distance = hit ? Math.min(maxDistance, hit.distance) : maxDistance;
+                    points.push({
+                        x: originX + Math.cos(angle) * distance,
+                        y: originY + Math.sin(angle) * distance,
+                    });
+                }
+                return points;
+            }
+
+            drawWallHighlights(walls) {
+                const size = matchMap.tile_size;
+                for (const wall of walls.values()) {
+                    const x = wall.x * size;
+                    const y = wall.y * size;
+                    if (wall.lit) {
+                        this.wallGraphics.fillStyle(0xa8b2b6, 0.26);
+                        this.wallGraphics.fillRect(x + 2, y + 2, size - 4, size - 4);
+                    } else {
+                        this.wallGraphics.fillStyle(0x879297, 0.14);
+                        this.wallGraphics.fillRect(x + 2, y + 2, size - 4, size - 4);
+                    }
+                    for (const face of wall.faces) {
+                        const ax = face === "left" ? x : face === "right" ? x + size : x;
+                        const ay = face === "top" ? y : face === "bottom" ? y + size : y;
+                        const bx = face === "left" ? x : face === "right" ? x + size : x + size;
+                        const by = face === "top" ? y : face === "bottom" ? y + size : y + size;
+                        this.wallGraphics.lineStyle(wall.lit ? 16 : 10, 0xb9c3c7, wall.lit ? 0.24 : 0.12);
+                        this.wallGraphics.lineBetween(ax, ay, bx, by);
+                        this.wallGraphics.lineStyle(wall.lit ? 3 : 2, wall.lit ? 0xe0e5e7 : 0xa8b1b5, wall.lit ? 0.9 : 0.52);
+                        this.wallGraphics.lineBetween(ax, ay, bx, by);
+                    }
                 }
             }
 
@@ -310,6 +462,7 @@
                 ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
                 ctx.clearRect(0, 0, width, height);
                 if (this.isFullMap()) {
+                    this.wallGraphics.clear();
                     for (const entity of this.entities.values()) {
                         entity.dot.setVisible(true);
                         entity.label.setVisible(true);
@@ -321,71 +474,117 @@
                 ctx.fillRect(0, 0, width, height);
                 const me = this.self();
                 const size = matchMap.tile_size;
-                const fromX = Math.floor(me.x / size), fromY = Math.floor(me.y / size);
-                const visible = new Set();
-                const maxDistance = this.flashlightOn ? FLASHLIGHT_RANGE_TILES : 1.4;
-                const aimPoint = this.cameras.main.getWorldPoint(this.input.activePointer.x, this.input.activePointer.y);
-                const flashlightAngle = Math.atan2(aimPoint.y - me.y, aimPoint.x - me.x);
-                const cone = Math.PI * FLASHLIGHT_CONE_DEGREES / 180;
-                const radius = Math.ceil(maxDistance);
-                const shots = this.shots.filter(shot => shot.expiresAt > performance.now());
-                for (let y = Math.max(0, fromY - radius); y <= Math.min(matchMap.height - 1, fromY + radius); y += 1) {
-                    for (let x = Math.max(0, fromX - radius); x <= Math.min(matchMap.width - 1, fromX + radius); x += 1) {
-                        const wx = (x + 0.5) * size, wy = (y + 0.5) * size;
-                        const dx = wx - me.x, dy = wy - me.y;
-                        const distance = Math.hypot(dx, dy) / size;
-                        let lit = distance <= 1.4;
-                        if (!lit && this.flashlightOn && distance <= FLASHLIGHT_RANGE_TILES) {
-                            const angle = Math.atan2(dy, dx);
-                            const delta = Math.atan2(Math.sin(angle - flashlightAngle), Math.cos(angle - flashlightAngle));
-                            lit = Math.abs(delta) <= cone;
-                        }
-                        if (!lit) {
-                            lit = shots.some(shot => this.lineDistance(wx, wy, shot.x1, shot.y1, shot.x2, shot.y2) <= size * 0.8);
-                        }
-                        if (lit && this.tileLineClear(fromX, fromY, x, y)) visible.add(`${x},${y}`);
+                const entity = this.entities.get(username);
+                const originX = entity ? entity.x : me.x;
+                const originY = entity ? entity.y : me.y;
+                const fromX = Math.floor(originX / size), fromY = Math.floor(originY / size);
+                const camera = this.cameras.main;
+                const cameraCanvasRect = this.game.canvas.getBoundingClientRect();
+                const overlayRect = this.overlay.getBoundingClientRect();
+                const cameraWorldOrigin = camera.getWorldPoint(camera.x, camera.y);
+                const canvasOffsetX = cameraCanvasRect.left - overlayRect.left;
+                const canvasOffsetY = cameraCanvasRect.top - overlayRect.top;
+                const toScreen = (worldX, worldY) => ({
+                    x: canvasOffsetX + camera.x + (worldX - cameraWorldOrigin.x) * camera.zoom,
+                    y: canvasOffsetY + camera.y + (worldY - cameraWorldOrigin.y) * camera.zoom,
+                });
+                const lightCenter = toScreen(originX, originY);
+                const ambientRadius = size * 1.25 * camera.zoom;
+                const ambientPoints = this.collectAmbientLight(originX, originY, size * 1.25);
+                const ambientWalls = this.renderNearbyWalls(fromX, fromY, { x: originX, y: originY });
+                let flashlightWalls = new Map();
+                let conePoints = [];
+                if (this.flashlightOn) {
+                    const pointer = this.input.activePointer;
+                    const aimPoint = camera.getWorldPoint(pointer.x, pointer.y);
+                    const aimAngle = Math.atan2(aimPoint.y - originY, aimPoint.x - originX);
+                    const flashlight = this.collectFlashlightWalls(originX, originY, aimAngle);
+                    flashlightWalls = flashlight.nearWalls;
+                    conePoints = flashlight.conePoints;
+                }
+                const highlightedWalls = new Map(ambientWalls);
+                for (const [key, wall] of flashlightWalls) {
+                    const existing = highlightedWalls.get(key);
+                    if (existing) {
+                        existing.lit = wall.lit;
+                        for (const face of wall.faces) existing.faces.add(face);
+                    } else {
+                        highlightedWalls.set(key, wall);
                     }
                 }
+                this.drawWallHighlights(highlightedWalls);
+
                 ctx.globalCompositeOperation = "destination-out";
-                const centerX = width / 2;
-                const centerY = height / 2;
                 ctx.beginPath();
-                ctx.arc(centerX, centerY, size * 1.25 * this.cameras.main.zoom, 0, Math.PI * 2);
+                ctx.moveTo(lightCenter.x, lightCenter.y);
+                for (const point of ambientPoints) {
+                    const screenPoint = toScreen(point.x, point.y);
+                    ctx.lineTo(screenPoint.x, screenPoint.y);
+                }
+                ctx.closePath();
                 ctx.fill();
-                const camera = this.cameras.main;
-                ctx.setTransform(ratio * camera.zoom, 0, 0, ratio * camera.zoom, -ratio * camera.scrollX * camera.zoom, -ratio * camera.scrollY * camera.zoom);
-                for (const tile of visible) {
-                    const [x, y] = tile.split(",").map(Number);
-                    ctx.fillRect(x * size, y * size, size + 0.5, size + 0.5);
+                if (conePoints.length) {
+                    ctx.beginPath();
+                    ctx.moveTo(lightCenter.x, lightCenter.y);
+                    for (const point of conePoints) {
+                        const screenPoint = toScreen(point.x, point.y);
+                        ctx.lineTo(screenPoint.x, screenPoint.y);
+                    }
+                    ctx.closePath();
+                    ctx.fill();
+                }
+
+                const wallsToReveal = new Set([...ambientWalls.keys(), ...flashlightWalls.keys()]);
+                for (const key of wallsToReveal) {
+                    const [x, y] = key.split(",").map(Number);
+                    const screenTopLeft = toScreen(x * size - 8, y * size - 8);
+                    const wallExtent = (size + 16) * camera.zoom;
+                    ctx.fillRect(screenTopLeft.x, screenTopLeft.y, wallExtent, wallExtent);
+                }
+                for (const bullet of this.bullets) {
+                    const bulletScreen = toScreen(bullet.x, bullet.y);
+                    ctx.beginPath();
+                    ctx.arc(bulletScreen.x, bulletScreen.y, size * 0.75 * camera.zoom, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+
+                const liveTrails = this.shotTrails.filter(trail => trail.expiresAt > performance.now());
+                if (liveTrails.length) {
+                    ctx.lineCap = "round";
+                    ctx.lineJoin = "round";
+                    ctx.lineWidth = size * 1.2 * camera.zoom;
+                    for (const trail of liveTrails) {
+                        const from = toScreen(trail.x1, trail.y1);
+                        const to = toScreen(trail.x2, trail.y2);
+                        ctx.beginPath();
+                        ctx.moveTo(from.x, from.y);
+                        ctx.lineTo(to.x, to.y);
+                        ctx.stroke();
+                    }
                 }
                 ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
                 ctx.globalCompositeOperation = "source-over";
-                this.visibleTiles = visible;
-                const zoom = camera.zoom;
-                const screenX = centerX;
-                const screenY = centerY;
-                const auraRadius = size * 1.35 * zoom;
                 ctx.save();
                 ctx.beginPath();
-                for (const tile of visible) {
-                    const [x, y] = tile.split(",").map(Number);
-                    const tileX = (x * size - camera.scrollX) * zoom;
-                    const tileY = (y * size - camera.scrollY) * zoom;
-                    ctx.rect(tileX, tileY, size * zoom + 0.5, size * zoom + 0.5);
+                ctx.moveTo(lightCenter.x, lightCenter.y);
+                for (const point of ambientPoints) {
+                    const screenPoint = toScreen(point.x, point.y);
+                    ctx.lineTo(screenPoint.x, screenPoint.y);
                 }
+                ctx.closePath();
                 ctx.clip();
-                const aura = ctx.createRadialGradient(screenX, screenY, 1, screenX, screenY, auraRadius);
+                const aura = ctx.createRadialGradient(lightCenter.x, lightCenter.y, 1, lightCenter.x, lightCenter.y, ambientRadius);
                 aura.addColorStop(0, "rgba(216, 255, 118, 0.24)");
                 aura.addColorStop(0.45, "rgba(175, 226, 143, 0.12)");
                 aura.addColorStop(1, "rgba(104, 183, 171, 0)");
                 ctx.fillStyle = aura;
-                ctx.fillRect(screenX - auraRadius, screenY - auraRadius, auraRadius * 2, auraRadius * 2);
+                ctx.fillRect(lightCenter.x - ambientRadius, lightCenter.y - ambientRadius, ambientRadius * 2, ambientRadius * 2);
                 ctx.restore();
                 for (const [name, entity] of this.entities) {
                     const player = playerList.find(candidate => candidate.name === name);
                     const own = name === username;
-                    const tile = `${Math.floor((player?.x || 0) / size)},${Math.floor((player?.y || 0) / size)}`;
-                    const show = own || visible.has(tile);
+                    const visible = player && Math.hypot(player.x - originX, player.y - originY) <= (this.flashlightOn ? FLASHLIGHT_RANGE_TILES * size : 1.5 * size);
+                    const show = own || visible;
                     entity.dot.setVisible(show);
                     entity.label.setVisible(show);
                 }
@@ -489,9 +688,7 @@
                         message.textContent = `The live socket is connected, but Phaser could not start: ${error.message || error}`;
                     }
                 }
-            } else if (data.type === "shot") {
-                if (scene) scene.receiveShot(data);
-            } else if (data.type === "return") {
+        } else if (data.type === "return") {
                 location.assign("/lobby");
             }
         });
