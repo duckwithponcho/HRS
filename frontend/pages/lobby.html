@@ -6,7 +6,7 @@
     <title>Game Rooms</title>
     <link rel="stylesheet" href="/css/dungeon-wall.css">
 </head>
-<body>
+<body data-lobby-username="{{ username or '' }}">
 
     <!-- Navbar -->
     <header class="navbar">
@@ -137,20 +137,27 @@
                                 </div>
                             {% endif %}
                 
-                            <img src="/images/dungeon-wall.png" alt="Game Room">
+                            <canvas class="lobby-map-preview" data-seed="{{ room[4] }}" data-max-player-count="{{ room[3] }}" aria-label="Map preview for {{ room[0] }}"></canvas>
                 
                             <h3>{{ room[0] }}</h3>
                 
                             <p class="player-count">
-                                {{ room[1]|length }}/10 Players
+                                {{ room[1]|length }}/{{ room[3] }} Players · Seed {{ room[4] }}
                             </p>
 
-                            {% if username and username in room[1] %}
+                            {% if username and room[2] and room[5] == "finished" %}
+                                <button class="room-action" type="button" disabled>MATCH OVER</button>
+                            {% elif username and room[2] %}
+                                <form action="/game" method="GET">
+                                    <input type="hidden" name="roomName" value="{{ room[0] }}">
+                                    <button class="room-action" type="submit">WATCH GAME</button>
+                                </form>
+                            {% elif username and username in room[1] %}
                                 <form action="/your-room" method="GET">
                                     <input type="hidden" name="roomName" value="{{ room[0] }}">
                                     <button class="room-action" type="submit">OPEN ROOM</button>
                                 </form>
-                            {% elif username and not room[2] and room[1]|length < 10 %}
+                            {% elif username and not room[2] and room[1]|length < room[3] %}
                                 <form action="/join-room" method="POST">
                                     <input type="hidden" name="roomName" value="{{ room[0] }}">
                                     <button class="room-action" type="submit">JOIN ROOM</button>
@@ -201,8 +208,10 @@
             roomsGrid.appendChild(room);
         }
     </script>
+    <script src="/js/map-preview.js?v=20261129-5"></script>
     <script src="/js/auth.js?v=3"></script>
     <script src="/js/buttonControl.js"></script>
+    <script src="/js/lobby-map-previews.js?v=20261129-5"></script>
 
 </body>
 </html>

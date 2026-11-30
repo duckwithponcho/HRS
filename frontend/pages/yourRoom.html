@@ -6,7 +6,7 @@
     <title>Game Room</title>
     <link rel="stylesheet" href="/css/dungeon-wall.css">
 </head>
-<body>
+<body data-room-username="{{ username }}">
 
     <!-- Navbar -->
     <header class="navbar">
@@ -28,7 +28,7 @@
         </div>
 
         <!-- Game Room Section -->
-        <section class="active-rooms-section" id="room-view" data-room-name="{{ roomName }}">
+        <section class="active-rooms-section" id="room-view" data-room-name="{{ roomName }}" data-max-player-count="{{ max_player_count }}" data-map-seed="{{ map_seed }}">
 
             <div class="game-room-container">
 
@@ -44,10 +44,24 @@
                     </ul>
                 </div>
 
-                {% if is_host %}
-                    <button id="start-match" class="create-room-button" type="button">START MATCH</button>
-                {% endif %}
-                <p id="room-message" role="status">{{ players|length }}/10 players. The host can start with at least 2 players.</p>
+                <h2>MAP PREVIEW</h2>
+                <p id="room-message" role="status">{{ players|length }}/{{ max_player_count }} players.</p>
+                <section id="host-map-controls" hidden>
+                    <label for="room-map-seed">MAP SEED</label>
+                    <input id="room-map-seed" type="number" min="0" max="2147483647" step="1" required>
+                    <button id="save-map-seed" class="room-action" type="button">UPDATE PREVIEW</button>
+                    <label for="round-duration-seconds">ROUND TIME (SECONDS)</label>
+                    <input id="round-duration-seconds" type="number" min="0" max="180" step="1" value="{{ round_duration_seconds }}" required>
+                    <label for="respawn-delay-seconds">RESPAWN DELAY (SECONDS)</label>
+                    <input id="respawn-delay-seconds" type="number" min="0" max="5" step="1" value="{{ respawn_delay_seconds }}" required>
+                    <button id="save-match-settings" class="room-action" type="button">SAVE MATCH SETTINGS</button>
+                </section>
+                <div class="map-preview-wrap">
+                    <canvas id="map-preview" aria-label="Lobby map preview"></canvas>
+                    <p id="map-preview-summary"></p>
+                </div>
+                <button id="start-match" class="create-room-button" type="button" hidden>START MATCH</button>
+                <button id="leave-room" class="room-action" type="button">LEAVE ROOM</button>
 
             </div>
 
@@ -55,7 +69,9 @@
 
     </main>
 
-    <script src="/js/room.js"></script>
+    <script src="/js/map-preview.js?v=20261129-5"></script>
+    <script src="/js/room.js?v=20261129-4"></script>
+    <script src="/js/auth.js?v=3"></script>
 
 </body>
 </html>
