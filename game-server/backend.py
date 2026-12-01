@@ -1044,13 +1044,21 @@ async def expire_disconnected_player(match, username, disconnected_socket):
 @app.websocket("/ws/game")
 async def game_socket(websocket: WebSocket):
     origin = websocket.headers.get("origin")
+    print("DEBUG origin:", origin)
+    print("DEBUG allowed origins:", ALLOWED_ORIGINS)
     if origin not in ALLOWED_ORIGINS:
+        print("REJECTED: origin mismatch")
         await websocket.close(code=4403, reason="Origin not allowed")
         return
 
     room_name = websocket.query_params.get("roomName")
     payload = verify_jwt(websocket.cookies.get("auth_token", ""))
+    
+    print("DEBUG room:", room_name)
+    print("DEBUG token received:", bool(token))
+    print("DEBUG payload:", payload)
     if not payload:
+        print("REJECTED: JWT verification failed")
         await websocket.close(code=4401, reason="Authentication required")
         return
     username = payload["sub"]
