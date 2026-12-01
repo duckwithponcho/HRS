@@ -4,15 +4,18 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Create Room</title>
-    <link rel="stylesheet" href="/css/dungeon-wall.css">
+    <link rel="stylesheet" href="/css/dungeon-wall.css?v=20261201-1">
 </head>
 <body>
 
     <!-- Navbar -->
     <header class="navbar">
         <div class="logo">DUNGEON ARENA</div>
-
+        
         <nav>
+            {% if username %}
+                <span class="nav-username">Welcome, {{ username }}!</span>
+            {% endif %}
             <form id="logout-form" action="/logout" method="POST" class="logout-form">
                 <button type="submit" class="logout-link">LOGOUT</button>
             </form>
@@ -87,9 +90,14 @@
                     </p>
                 </div>
 
-                <button type="submit" class="create-room-button">
-                    CREATE ROOM
-                </button>
+                <div class="create-room-actions">
+                    <button type="submit" class="create-room-button">
+                        CREATE ROOM
+                    </button>
+                    <button type="button" id="cancel-create-room" class="cancel-room-button">
+                        CANCEL
+                    </button>
+                </div>
 
             </form>
 
@@ -112,8 +120,8 @@
 
     <!-- Load JavaScript after HTML elements exist -->
     <script src="/js/map-preview.js?v=20261129-5"></script>
-    <script src="/js/create-room.js?v=20261129-5"></script>
-    <script src="/js/auth.js?v=3"></script>
+    <script src="/js/create-room.js?v=20261201-1"></script>
+    <script src="/js/auth.js?v=20261201-1"></script>
     <script src="/js/buttonControl.js"></script>
 
 </body>
