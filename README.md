@@ -1,5 +1,7 @@
 # Lights Out
 
+Live Demo: https://dungeonarena.uk/
+
 ## Architecture
 
 - `frontend/pages`, `frontend/css`, and `frontend/js` contain the Jinja pages and browser behavior. The existing lobby is `/lobby`; room creation, joining, and membership use `/create-room`, `/your-room`, and `/join-room`.
@@ -7,6 +9,7 @@
 - `auth-server` issues one-hour JWTs and uses the `AUTH_DB` database for `user_accounts`.
 - The `postgres` Compose service is one Postgres container with separate `AUTH_DB` and `GAME_DB` databases. `gameRooms` stores room membership, maximum players, map seed, start state, and the frozen map layout.
 - nginx publishes `http://localhost:8080`, routes auth requests, and proxies WebSocket upgrades. Deployment should add TLS so browsers use HTTPS/WSS.
+
 
 ## Local setup
 
