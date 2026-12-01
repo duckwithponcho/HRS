@@ -13,7 +13,7 @@ from database import initialize_databse, get_user_by_username,create_user
 import bcrypt
 import html
 from key_generation import generate_keys_if_missing
-from xsrf import generate_xsrf_token, set_xsrf_cookie,verify_xsrf_token
+from xsrf import generate_xsrf_token, is_valid_xsrf_token, set_xsrf_cookie, validate_xsrf_secret, verify_xsrf_token
 
 from fastapi.responses import RedirectResponse
 
@@ -23,6 +23,7 @@ load_dotenv()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    validate_xsrf_secret()
     generate_keys_if_missing()
     initialize_databse()
     yield
@@ -81,13 +82,21 @@ async def login(request: Request,_: None = Depends(verify_xsrf_token)):
     token = generate_jwt(user[1])
     response = RedirectResponse(url="/",status_code=303)
     
-    response.set_cookie(key="auth_token",value = token, httponly=True,secure=False,samesite="lax",max_age=3600,path="/")
+    response.set_cookie(
+        key="auth_token",
+        value=token,
+        httponly=True,
+        secure=os.getenv("COOKIE_SECURE", "false").strip().lower() in {"1", "true", "yes"},
+        samesite="lax",
+        max_age=3600,
+        path="/",
+    )
     return response
 @app.get("/csrf")
 async def get_csrf_token(request: Request, response: Response):
     #Resuse the existing token if one already exists
     token = request.cookies.get("xsrf_token")
-    if not token:
+    if not is_valid_xsrf_token(token):
         token = generate_xsrf_token()
     set_xsrf_cookie(response, token)
     return {"message": "XSRF token ready"}
@@ -107,7 +116,7 @@ def generate_jwt(username: str):
 
 #make sure that the username is valid and not already taken
 def verify_username(username: str):
-    if not username:
+    if not isinstance(username, str) or not username:
         return False
     #make sure username only contains alphanumeric 
     if not username.isalnum():
@@ -120,7 +129,10 @@ def verify_username(username: str):
 #verify the password is long and complicated enough
 SPECIAL_CHARACTERS = "!@#$%^&()-_="
 def verify_password(password: str):
-    if len(password) < 8:
+    if not isinstance(password, str):
+        return False
+    password_bytes = password.encode("utf-8")
+    if len(password) < 12 or len(password_bytes) > 72:
         return False
     
     has_lowercase = any(char.islower() for char in password)
@@ -138,14 +150,15 @@ def verify_password(password: str):
 
 def hash_password(password: str):
     password_bytes = password.encode("utf-8")
-    salt = bcrypt.gensalt()
+    salt = bcrypt.gensalt(rounds=12)
     hashed_password = bcrypt.hashpw(password_bytes, salt)
     
     return hashed_password.decode("utf-8")
 
 def check_password(password: str, stored_hash: str):
+    if not isinstance(password, str) or len(password.encode("utf-8")) > 72:
+        return False
     password_bytes = password.encode("utf-8")
     stored_hash_bytes = stored_hash.encode("utf-8")
     
     return bcrypt.checkpw(password_bytes, stored_hash_bytes)
-    

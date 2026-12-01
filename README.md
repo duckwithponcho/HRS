@@ -10,7 +10,7 @@
 
 ## Local setup
 
-Copy `.env.example` to `.env` and set `LOCAL_USER` and `LOCAL_PASSWORD`. The defaults use `AUTH_DB=auth_db` and `GAME_DB=game_db`. Run `docker compose up --build` from the repository root. On startup, the game server creates `GAME_DB` if it is missing, which supports existing Postgres volumes as well as fresh installs. The auth server generates the matching RSA key pair when needed.
+Copy `.env.example` to `.env`, set `LOCAL_USER` and `LOCAL_PASSWORD`, and generate `CSRF_SECRET` with `python -c "import secrets; print(secrets.token_hex(32))"`. The defaults use `AUTH_DB=auth_db` and `GAME_DB=game_db`. `COOKIE_SECURE=false` is for local HTTP; set it to `true` when serving the site over HTTPS. Run `docker compose up --build` from the repository root. On startup, both app servers require the shared 32-byte CSRF secret. The game server creates `GAME_DB` if it is missing, which supports existing Postgres volumes as well as fresh installs. The auth server generates the matching RSA key pair when needed.
 
 ## Lobby and match flow
 

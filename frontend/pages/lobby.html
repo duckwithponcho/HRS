@@ -184,35 +184,9 @@
     </main>
 
 
-    <!-- Create Room JavaScript -->
-    <script>
-        let roomCount = 5;
-
-        function createRoom() {
-            roomCount++;
-
-            const roomsGrid = document.getElementById("roomsGrid");
-
-            const room = document.createElement("div");
-            room.className = "room-card";
-
-            room.innerHTML = `
-                <div class="room-status waiting">
-                    Waiting for players...
-                </div>
-
-                <img src="/images/dungeon-wall.png" alt="Game Room">
-
-                <h3>Room #${roomCount}</h3>
-
-                <p class="player-count">1/10 Players</p>
-            `;
-
-            roomsGrid.appendChild(room);
-        }
-    </script>
+    <!-- Lobby actions and room cards are built by the external scripts below. -->
     <script src="/js/map-preview.js?v=20261129-5"></script>
-    <script src="/js/auth.js?v=3"></script>
+    <script src="/js/auth.js?v=20261201-1"></script>
     <script src="/js/buttonControl.js"></script>
     <script src="/js/lobby-map-previews.js?v=20261130-1"></script>
 

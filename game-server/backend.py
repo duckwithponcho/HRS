@@ -10,13 +10,14 @@ from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSock
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from jinja2 import select_autoescape
 from psycopg.types.json import Jsonb
 
 import database
 from auth import verify_jwt
 from dotenv import load_dotenv
 from map_generator import generate_map, validate_map_inputs
-from xsrf import verify_xsrf_token
+from xsrf import validate_xsrf_secret, verify_xsrf_token
 
 load_dotenv()
 
@@ -29,6 +30,7 @@ ALLOWED_ORIGINS = {
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    validate_xsrf_secret()
     wait_for_public_key()
     database.initialize_database()
     with database.get_connection() as conn:
@@ -52,6 +54,7 @@ app.mount("/css", StaticFiles(directory="css"), name="css")
 app.mount("/js", StaticFiles(directory="js"), name="js")
 app.mount("/images", StaticFiles(directory="images"), name="images")
 templates = Jinja2Templates(directory="pages")
+templates.env.autoescape = select_autoescape(enabled_extensions=("html", "htm", "xml"), default_for_string=True)
 
 # Match state is process-local. The database remains the source of truth for
 # room membership and whether the host has started the room.
