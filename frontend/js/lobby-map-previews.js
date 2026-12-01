@@ -93,6 +93,7 @@
                 const form = document.createElement("form");
                 form.action = "/join-room";
                 form.method = "POST";
+                form.className = "join-room-form";
                 const input = document.createElement("input");
                 input.type = "hidden";
                 input.name = "roomName";
@@ -127,7 +128,33 @@
             updating = false;
         }
     }
-
+    // Join forms (server-rendered and JS-rendered) are sent with fetch so the
+// XSRF header can be attached. One listener on the grid covers both.
+grid.addEventListener("submit", async event => {
+    const form = event.target.closest(".join-room-form");
+    if (!form) return;
+    event.preventDefault();
+    const button = form.querySelector("button");
+    if (button) button.disabled = true;
+    try {
+        const token = await initializeXsrfToken(); // defined in auth.js
+        const response = await fetch(form.action, {
+            method: "POST",
+            headers: { "X-XSRF-Token": token },
+            body: new FormData(form)
+        });
+        if (response.redirected) {
+            window.location.href = response.url;
+            return;
+        }
+        const result = await response.json().catch(() => ({}));
+        window.alert(result.detail || "Could not join this room.");
+    } catch (error) {
+        window.alert(error.message || "Could not join this room.");
+    }
+    if (button) button.disabled = false;
+    refreshRooms();
+});
     refreshRooms();
     window.setInterval(refreshRooms, 5000);
 })();

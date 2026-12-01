@@ -20,6 +20,12 @@ from xsrf import verify_xsrf_token
 
 load_dotenv()
 
+ALLOWED_ORIGINS = {
+    origin.strip()
+    for origin in os.getenv("ALLOWED_ORIGINS", "http://localhost:8080, http://127.0.0.1:8080").split(",")
+    if origin.strip()
+}
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -350,7 +356,7 @@ async def create_room_page(request: Request):
 
 
 @app.post("/your-room")
-async def create_room(request: Request):
+async def create_room(request: Request, _: None = Depends(verify_xsrf_token)):
     username = current_username(request)
     if not username:
         return JSONResponse(status_code=401, content={"error": "Please log in before creating a room."})
@@ -381,7 +387,7 @@ async def create_room(request: Request):
 
 
 @app.post("/join-room")
-async def join_room(request: Request):
+async def join_room(request: Request, _: None = Depends(verify_xsrf_token)):
     username = current_username(request)
     if not username:
         return RedirectResponse(url="/login", status_code=303)
@@ -963,6 +969,11 @@ async def expire_disconnected_player(match, username, disconnected_socket):
 
 @app.websocket("/ws/game")
 async def game_socket(websocket: WebSocket):
+    origin = websocket.headers.get("origin")
+    if origin not in ALLOWED_ORIGINS:
+        await websocket.close(code=4403, reason="Origin not allowed")
+        return
+
     room_name = websocket.query_params.get("roomName")
     payload = verify_jwt(websocket.cookies.get("auth_token", ""))
     if not payload:
