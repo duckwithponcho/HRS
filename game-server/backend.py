@@ -637,10 +637,55 @@ async def game_page(request: Request, roomName: str):
     })
 
 
-def public_players(match):
-    now = time.monotonic()
+def flashlight_lit_players(match):
+    players = list(match["players"].values())
+    lit_by = {player["name"]: [] for player in players}
+    tile_size = match["map"]["tile_size"]
+    max_distance = 9 * tile_size
+    half_angle = math.radians(15)
+    for viewer in players:
+        if not viewer["alive"] or viewer["left"] or not viewer["flashlight_on"] or viewer["battery"] <= 0:
+            continue
+        for target in players:
+            if target is viewer or not target["alive"] or target["left"]:
+                continue
+            dx = target["x"] - viewer["x"]
+            dy = target["y"] - viewer["y"]
+            distance = math.hypot(dx, dy)
+            angle_delta = math.atan2(math.sin(math.atan2(dy, dx) - viewer["aim"]), math.cos(math.atan2(dy, dx) - viewer["aim"]))
+            if distance > max_distance or abs(angle_delta) > half_angle:
+                continue
+            steps = max(1, math.ceil(distance / 8))
+            if all(
+                tile_at_world(match, viewer["x"] + dx * step / steps, viewer["y"] + dy * step / steps) == "."
+                for step in range(1, steps)
+            ):
+                lit_by[target["name"]].append(viewer["name"])
+    return lit_by
+
+
+def public_light_cones(match):
+    max_distance = 9 * match["map"]["tile_size"]
     return [
         {
+            "owner": player["name"],
+            "x": round(player["x"], 1),
+            "y": round(player["y"], 1),
+            "angle": player["aim"],
+            "range": max_distance,
+            "halfAngle": math.radians(15),
+        }
+        for player in match["players"].values()
+        if player["alive"] and not player["left"] and player["flashlight_on"] and player["battery"] > 0
+    ]
+
+
+def public_players(match, include_aim=False):
+    now = time.monotonic()
+    lit_by = flashlight_lit_players(match)
+    public = []
+    for player in match["players"].values():
+        item = {
             "name": player["name"],
             "x": round(player["x"], 1),
             "y": round(player["y"], 1),
@@ -651,19 +696,22 @@ def public_players(match):
             "respawnIn": max(0, round(player["respawn_at"] - now, 1)) if player["respawn_at"] else None,
             "flashlightOn": player["flashlight_on"],
             "battery": round(player["battery"], 1),
+            "illuminatedBy": lit_by[player["name"]],
         }
-        for player in match["players"].values()
-    ]
+        if include_aim:
+            item["aim"] = player["aim"]
+        public.append(item)
+    return public
 
 
-def match_state(match, include_map=False):
+def match_state(match, include_map=False, include_aim=False, viewer_name=None):
     now = time.monotonic()
     remaining = max(0, int(match["ends_at"] - time.monotonic() + 0.999)) if match.get("ends_at") else None
     winners = match.get("winners", [])
     state = {
         "type": "state",
         "sequence": match.get("state_sequence", 0),
-        "players": public_players(match),
+        "players": public_players(match, include_aim=include_aim),
         "bullets": [
             {"id": bullet["id"], "shooter": bullet["shooter"], "x": round(bullet["x"], 1), "y": round(bullet["y"], 1)}
             for bullet in match.get("bullets", [])
@@ -684,6 +732,17 @@ def match_state(match, include_map=False):
     }
     if include_map:
         state["map"] = match["map"]
+    if include_aim:
+        cones = public_light_cones(match)
+        state["lightCones"] = cones
+    if viewer_name in match["players"]:
+        viewer = next(player for player in state["players"] if player["name"] == viewer_name)
+        state["flashlightVisiblePlayers"] = viewer["illuminatedBy"]
+        if include_aim:
+            state["illuminatingCones"] = [
+                cone for cone in cones
+                if cone["owner"] in viewer["illuminatedBy"]
+            ]
     return state
 
 
@@ -698,7 +757,22 @@ async def broadcast(match, message):
     for username, socket, player in recipients:
         if socket:
             try:
-                await socket.send_json(message)
+                outgoing = message
+                if player is not None and message.get("type") == "state":
+                    outgoing = dict(message)
+                    own_state = next(entry for entry in message["players"] if entry["name"] == username)
+                    outgoing["flashlightVisiblePlayers"] = own_state["illuminatedBy"]
+                    cones = public_light_cones(match)
+                    outgoing["lightCones"] = cones
+                    outgoing["illuminatingCones"] = [
+                        cone for cone in cones
+                        if cone["owner"] in own_state["illuminatedBy"]
+                    ]
+                    outgoing["players"] = [
+                        {**entry, "aim": match["players"][entry["name"]]["aim"]}
+                        for entry in message["players"]
+                    ]
+                await socket.send_json(outgoing)
             except Exception:
                 if player is None:
                     match.get("spectators", {}).pop(username, None)
@@ -1049,7 +1123,7 @@ async def game_socket(websocket: WebSocket):
             existing_player["disconnect_task"] = None
             existing_player["socket"] = websocket
             existing_player["last_socket"] = None
-            await websocket.send_json(match_state(match, include_map=True))
+            await websocket.send_json(match_state(match, include_map=True, include_aim=True, viewer_name=username))
 
     try:
         while True:

@@ -87,7 +87,9 @@
                 this.entities = new Map();
                 this.bullets = [];
                 this.shotTrails = [];
+                this.lightCones = [];
                 this.flashlightOn = false;
+                this.flashlightInitialized = false;
                 this.lastInputAt = 0;
                 this.lastState = null;
                 this.lastFullMap = null;
@@ -96,9 +98,17 @@
                 this.renderFailureReported = false;
             }
 
+            preload() {
+                this.load.svg("ground-tile", "/images/game/ground.svg", { width: 32, height: 32 });
+                this.load.svg("wall-tile", "/images/game/wall.svg", { width: 32, height: 32 });
+                this.load.svg("player-model", "/images/game/player.svg", { width: 28, height: 18 });
+            }
+
             create() {
                 scene = this;
                 this.mapGraphics = this.add.graphics();
+                this.floorTiles = new Map();
+                this.wallTiles = new Map();
                 this.wallGraphics = this.add.graphics().setDepth(8);
                 this.effectGraphics = this.add.graphics().setDepth(9);
                 this.drawMap();
@@ -131,10 +141,7 @@
                     window.removeEventListener("blur", this.handleWindowBlur);
                 });
                 this.scale.on(Phaser.Scale.Events.RESIZE, () => this.resizeOverlay());
-                this.overlay = document.createElement("canvas");
-                this.overlay.className = "lighting-overlay";
-                stage.append(this.overlay);
-                this.overlayContext = this.overlay.getContext("2d");
+                this.installLightingOverlay();
                 this.resizeOverlay();
                 this.applyState(latestState);
             }
@@ -142,22 +149,103 @@
             drawMap() {
                 const size = matchMap.tile_size;
                 const graphics = this.mapGraphics;
-                graphics.fillStyle(0x0b1012, 1);
+                graphics.fillStyle(0x050809, 1);
                 graphics.fillRect(0, 0, matchMap.width * size, matchMap.height * size);
-                for (let y = 0; y < matchMap.height; y += 1) {
-                    const row = matchMap.tiles[y];
-                    for (let x = 0; x < matchMap.width; x += 1) {
-                        if (row[x] !== ".") continue;
-                        graphics.fillStyle(0x273033, 1);
-                        graphics.fillRect(x * size, y * size, size, size);
-                        graphics.lineStyle(1, 0x303a3d, 0.28);
-                        graphics.strokeRect(x * size, y * size, size, size);
+                this.drawVisibleFloor();
+            }
+
+            drawVisibleFloor() {
+                if (!matchMap) return;
+                const size = matchMap.tile_size;
+                const me = this.self();
+                const fullMap = this.isFullMap();
+                const originX = me ? me.x : 0;
+                const originY = me ? me.y : 0;
+                const aimAngle = this.currentAimAngle();
+                const radius = this.flashlightOn ? FLASHLIGHT_RANGE_TILES * size : 1.5 * size;
+                let minX = fullMap ? 0 : Math.max(0, Math.floor((originX - radius) / size));
+                let maxX = fullMap ? matchMap.width - 1 : Math.min(matchMap.width - 1, Math.floor((originX + radius) / size));
+                let minY = fullMap ? 0 : Math.max(0, Math.floor((originY - radius) / size));
+                let maxY = fullMap ? matchMap.height - 1 : Math.min(matchMap.height - 1, Math.floor((originY + radius) / size));
+                if (!fullMap) {
+                    for (const cone of this.lightCones) {
+                        minX = Math.max(0, Math.min(minX, Math.floor((cone.x - cone.range) / size)));
+                        maxX = Math.min(matchMap.width - 1, Math.max(maxX, Math.ceil((cone.x + cone.range) / size)));
+                        minY = Math.max(0, Math.min(minY, Math.floor((cone.y - cone.range) / size)));
+                        maxY = Math.min(matchMap.height - 1, Math.max(maxY, Math.ceil((cone.y + cone.range) / size)));
                     }
                 }
-                for (const room of matchMap.rooms || []) {
-                    graphics.lineStyle(2, 0x657276, 0.65);
-                    graphics.strokeRect(room.x * size + 1, room.y * size + 1, room.width * size - 2, room.height * size - 2);
+                const visible = new Set();
+                for (let y = minY; y <= maxY; y += 1) {
+                    for (let x = minX; x <= maxX; x += 1) {
+                        if (matchMap.tiles[y][x] !== ".") continue;
+                        const px = (x + 0.5) * size;
+                        const py = (y + 0.5) * size;
+                        if (!fullMap && !this.isPointIlluminated(px, py, originX, originY, aimAngle)) continue;
+                        const key = `${x},${y}`;
+                        visible.add(key);
+                        let tile = this.floorTiles.get(key);
+                        if (!tile) {
+                            tile = this.textures.exists("ground-tile")
+                                ? this.add.image(x * size, y * size, "ground-tile").setOrigin(0).setDisplaySize(size, size).setDepth(1)
+                                : this.add.rectangle(px, py, size, size, 0x273033).setDepth(1);
+                            this.floorTiles.set(key, tile);
+                        }
+                        tile.setVisible(true);
+                    }
                 }
+                for (const [key, tile] of this.floorTiles) if (!visible.has(key)) tile.setVisible(false);
+            }
+
+            currentAimAngle() {
+                const me = this.self();
+                if (!me) return 0;
+                const pointer = this.input.activePointer;
+                const target = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
+                return Math.atan2(target.y - me.y, target.x - me.x);
+            }
+
+            isPointIlluminated(x, y, originX, originY, aimAngle) {
+                const size = matchMap.tile_size;
+                const visibleFrom = (sourceX, sourceY, angle, range, halfAngle = Math.PI) => {
+                    const dx = x - sourceX;
+                    const dy = y - sourceY;
+                    const distance = Math.hypot(dx, dy);
+                    if (distance > range) return false;
+                    const delta = Math.atan2(Math.sin(Math.atan2(dy, dx) - angle), Math.cos(Math.atan2(dy, dx) - angle));
+                    if (Math.abs(delta) > halfAngle) return false;
+                    const hit = distance > 0 ? this.raycastWall(sourceX, sourceY, Math.atan2(dy, dx), distance) : null;
+                    return !hit || hit.distance >= distance - 1;
+                };
+                if (visibleFrom(originX, originY, aimAngle, 1.5 * size)) return true;
+                if (this.flashlightOn && visibleFrom(originX, originY, aimAngle, FLASHLIGHT_RANGE_TILES * size, FLASHLIGHT_CONE_DEGREES * Math.PI / 360)) return true;
+                return this.lightCones.some(cone => visibleFrom(cone.x, cone.y, cone.angle, cone.range, cone.halfAngle));
+            }
+
+            installLightingOverlay() {
+                const ensureOverlay = () => {
+                    if (!this.overlay || !this.overlay.isConnected) {
+                        this.overlay = document.createElement("canvas");
+                        this.overlayContext = this.overlay.getContext("2d");
+                    }
+                    if (this.overlay.className !== "lighting-overlay") this.overlay.className = "lighting-overlay";
+                    if (this.overlay.getAttribute("aria-hidden") !== "true") this.overlay.setAttribute("aria-hidden", "true");
+                    const styles = { position: "absolute", inset: "0px", zIndex: "2", width: "100%", height: "100%", pointerEvents: "none" };
+                    for (const [name, value] of Object.entries(styles)) {
+                        if (this.overlay.style.getPropertyValue(name) !== value || this.overlay.style.getPropertyPriority(name) !== "important") {
+                            this.overlay.style.setProperty(name, value, "important");
+                        }
+                    }
+                    if (this.overlay.parentElement !== stage) stage.append(this.overlay);
+                };
+                ensureOverlay();
+                this.overlayObserver = new MutationObserver(() => {
+                    ensureOverlay();
+                    this.resizeOverlay();
+                    this.renderLighting();
+                });
+                this.overlayObserver.observe(stage, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style"] });
+                this.events.once("shutdown", () => this.overlayObserver?.disconnect());
             }
 
             resizeOverlay() {
@@ -173,6 +261,7 @@
                 if (!data || !data.players) return;
                 this.lastState = data;
                 playerList = data.players;
+                this.lightCones = (data.lightCones || []).filter(cone => cone.owner !== username);
                 const receivedAt = performance.now();
                 this.bullets = data.bullets || [];
                 this.shotTrails = (data.shotTrails || []).map(trail => ({
@@ -183,8 +272,10 @@
                     let entity = this.entities.get(player.name);
                     if (!entity) {
                         const color = player.name === username ? 0xd8ff76 : player.alive ? 0xe5e9e7 : 0x687276;
-                        const dot = this.add.circle(player.x, player.y, 10, color).setDepth(10);
-                        dot.setStrokeStyle(2, 0x101416, 1);
+                        const dot = this.textures.exists("player-model")
+                            ? this.add.image(player.x, player.y, "player-model").setDisplaySize(28, 18).setDepth(10)
+                            : this.add.rectangle(player.x, player.y, 24, 16, color).setDepth(10);
+                        if (dot.setTint) dot.setTint(color);
                         const label = this.add.text(player.x, player.y - 20, player.name, {
                             fontFamily: "system-ui, sans-serif", fontSize: "12px", color: "#e8edf0",
                             stroke: "#080b0d", strokeThickness: 3
@@ -194,10 +285,15 @@
                     }
                     entity.targetX = player.x;
                     entity.targetY = player.y;
-                    entity.dot.setFillStyle(player.name === username ? 0xd8ff76 : player.alive ? 0xe5e9e7 : 0x687276);
+                    if (entity.dot.setTint) entity.dot.setTint(player.name === username ? 0xd8ff76 : player.alive ? 0xe5e9e7 : 0x687276);
                     entity.label.setText(player.name);
                 }
-                this.flashlightOn = this.self()?.flashlightOn || false;
+                const me = this.self();
+                if (me && !this.flashlightInitialized) {
+                    this.flashlightOn = Boolean(me.flashlightOn);
+                    this.flashlightInitialized = true;
+                }
+                if (me && (!me.alive || me.battery <= 0)) this.flashlightOn = false;
                 this.refreshCameraMode();
                 this.renderShots();
                 this.renderLighting();
@@ -407,10 +503,19 @@
 
             drawWallHighlights(walls) {
                 const size = matchMap.tile_size;
+                for (const wallSprite of this.wallTiles.values()) wallSprite.setVisible(false);
                 for (const wall of walls.values()) {
                     const x = wall.x * size;
                     const y = wall.y * size;
-                    if (wall.lit) {
+                    if (this.textures.exists("wall-tile")) {
+                        const key = `${wall.x},${wall.y}`;
+                        let sprite = this.wallTiles.get(key);
+                        if (!sprite) {
+                            sprite = this.add.image(x + size / 2, y + size / 2, "wall-tile").setDisplaySize(size, size).setDepth(8.5);
+                            this.wallTiles.set(key, sprite);
+                        }
+                        sprite.setVisible(true);
+                    } else if (wall.lit) {
                         this.wallGraphics.fillStyle(0xa8b2b6, 0.26);
                         this.wallGraphics.fillRect(x + 2, y + 2, size - 4, size - 4);
                     } else {
@@ -460,9 +565,13 @@
                 const width = this.overlay.width / ratio;
                 const height = this.overlay.height / ratio;
                 ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+                ctx.globalCompositeOperation = "source-over";
+                ctx.globalAlpha = 1;
                 ctx.clearRect(0, 0, width, height);
+                this.drawVisibleFloor();
                 if (this.isFullMap()) {
                     this.wallGraphics.clear();
+                    for (const wallSprite of this.wallTiles.values()) wallSprite.setVisible(false);
                     for (const entity of this.entities.values()) {
                         entity.dot.setVisible(true);
                         entity.label.setVisible(true);
@@ -489,11 +598,11 @@
                     y: canvasOffsetY + camera.y + (worldY - cameraWorldOrigin.y) * camera.zoom,
                 });
                 const lightCenter = toScreen(originX, originY);
-                const ambientRadius = size * 1.25 * camera.zoom;
                 const ambientPoints = this.collectAmbientLight(originX, originY, size * 1.25);
                 const ambientWalls = this.renderNearbyWalls(fromX, fromY, { x: originX, y: originY });
                 let flashlightWalls = new Map();
                 let conePoints = [];
+                const otherLightCones = [];
                 if (this.flashlightOn) {
                     const pointer = this.input.activePointer;
                     const aimPoint = camera.getWorldPoint(pointer.x, pointer.y);
@@ -501,6 +610,19 @@
                     const flashlight = this.collectFlashlightWalls(originX, originY, aimAngle);
                     flashlightWalls = flashlight.nearWalls;
                     conePoints = flashlight.conePoints;
+                }
+                for (const cone of this.lightCones) {
+                    const light = this.collectFlashlightWalls(cone.x, cone.y, cone.angle);
+                    otherLightCones.push({ ...cone, points: light.conePoints });
+                    for (const [key, wall] of light.nearWalls) {
+                        const existing = flashlightWalls.get(key);
+                        if (existing) {
+                            existing.lit = existing.lit || wall.lit;
+                            for (const face of wall.faces) existing.faces.add(face);
+                        } else {
+                            flashlightWalls.set(key, wall);
+                        }
+                    }
                 }
                 const highlightedWalls = new Map(ambientWalls);
                 for (const [key, wall] of flashlightWalls) {
@@ -514,6 +636,8 @@
                 }
                 this.drawWallHighlights(highlightedWalls);
 
+                // Destination-out uses source alpha; an opaque source removes the mask completely.
+                ctx.fillStyle = "rgba(255, 255, 255, 1)";
                 ctx.globalCompositeOperation = "destination-out";
                 ctx.beginPath();
                 ctx.moveTo(lightCenter.x, lightCenter.y);
@@ -533,7 +657,17 @@
                     ctx.closePath();
                     ctx.fill();
                 }
-
+                for (const cone of otherLightCones) {
+                    ctx.beginPath();
+                    const center = toScreen(cone.x, cone.y);
+                    ctx.moveTo(center.x, center.y);
+                    for (const point of cone.points) {
+                        const screenPoint = toScreen(point.x, point.y);
+                        ctx.lineTo(screenPoint.x, screenPoint.y);
+                    }
+                    ctx.closePath();
+                    ctx.fill();
+                }
                 const wallsToReveal = new Set([...ambientWalls.keys(), ...flashlightWalls.keys()]);
                 for (const key of wallsToReveal) {
                     const [x, y] = key.split(",").map(Number);
@@ -552,6 +686,7 @@
                 if (liveTrails.length) {
                     ctx.lineCap = "round";
                     ctx.lineJoin = "round";
+                    ctx.strokeStyle = "rgba(255, 255, 255, 1)";
                     ctx.lineWidth = size * 1.2 * camera.zoom;
                     for (const trail of liveTrails) {
                         const from = toScreen(trail.x1, trail.y1);
@@ -562,29 +697,13 @@
                         ctx.stroke();
                     }
                 }
-                ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-                ctx.globalCompositeOperation = "source-over";
-                ctx.save();
-                ctx.beginPath();
-                ctx.moveTo(lightCenter.x, lightCenter.y);
-                for (const point of ambientPoints) {
-                    const screenPoint = toScreen(point.x, point.y);
-                    ctx.lineTo(screenPoint.x, screenPoint.y);
-                }
-                ctx.closePath();
-                ctx.clip();
-                const aura = ctx.createRadialGradient(lightCenter.x, lightCenter.y, 1, lightCenter.x, lightCenter.y, ambientRadius);
-                aura.addColorStop(0, "rgba(216, 255, 118, 0.24)");
-                aura.addColorStop(0.45, "rgba(175, 226, 143, 0.12)");
-                aura.addColorStop(1, "rgba(104, 183, 171, 0)");
-                ctx.fillStyle = aura;
-                ctx.fillRect(lightCenter.x - ambientRadius, lightCenter.y - ambientRadius, ambientRadius * 2, ambientRadius * 2);
-                ctx.restore();
                 for (const [name, entity] of this.entities) {
                     const player = playerList.find(candidate => candidate.name === name);
                     const own = name === username;
-                    const visible = player && Math.hypot(player.x - originX, player.y - originY) <= (this.flashlightOn ? FLASHLIGHT_RANGE_TILES * size : 1.5 * size);
-                    const show = own || visible;
+                    const visible = player && player.alive && this.isPointIlluminated(player.x, player.y, originX, originY, this.currentAimAngle());
+                    const illuminatedByAnotherPlayer = this.lastState?.flashlightVisiblePlayers?.includes(name);
+                    const litForMe = player?.illuminatedBy?.includes(username) || illuminatedByAnotherPlayer;
+                    const show = own || visible || litForMe;
                     entity.dot.setVisible(show);
                     entity.label.setVisible(show);
                 }
@@ -597,7 +716,9 @@
                     entity.dot.setPosition(entity.x, entity.y);
                     entity.label.setPosition(entity.x, entity.y - 18);
                     const player = playerList.find(candidate => candidate.name === name);
-                    if (player) entity.dot.setFillStyle(name === username ? 0xd8ff76 : player.alive ? 0xe5e9e7 : 0x687276);
+                    if (player && entity.dot.setTint) entity.dot.setTint(name === username ? 0xd8ff76 : player.alive ? 0xe5e9e7 : 0x687276);
+                    if (name === username) entity.dot.setRotation(this.currentAimAngle());
+                    else if (Number.isFinite(player?.aim)) entity.dot.setRotation(player.aim);
                 }
                 if (time - this.lastInputAt > 50) {
                     this.lastInputAt = time;
