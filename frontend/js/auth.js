@@ -15,22 +15,17 @@ function getXsrfToken() {
 
 // Make sure the browser has an XSRF token
 async function initializeXsrfToken() {
-    let token = getXsrfToken();
+    const response = await fetch("/csrf", {
+        method: "GET",
+        credentials: "same-origin",
+        cache: "no-store"
+    });
 
-    if (!token) {
-        const response = await fetch("/csrf", {
-            method: "GET",
-            credentials: "same-origin",
-            cache: "no-store"
-        });
-
-        if (!response.ok) {
-            throw new Error("Could not retrieve XSRF token");
-        }
-
-        token = getXsrfToken();
+    if (!response.ok) {
+        throw new Error("Could not retrieve XSRF token");
     }
 
+    const token = getXsrfToken();
     if (!token) {
         throw new Error("Could not obtain XSRF token");
     }
@@ -260,7 +255,7 @@ if (passwordInput) {
         const password = passwordInput.value;
 
         const checks = {
-            length: password.length >= 8,
+            length: password.length >= 12 && new TextEncoder().encode(password).length <= 72,
             lowercase: /[a-z]/.test(password),
             uppercase: /[A-Z]/.test(password),
             number: /[0-9]/.test(password),

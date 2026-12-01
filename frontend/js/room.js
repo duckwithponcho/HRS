@@ -21,12 +21,9 @@
     }
 
     async function xsrfToken() {
-        let token = readXsrfCookie();
-        if (!token) {
-            const response = await fetch("/csrf", { cache: "no-store" });
-            if (!response.ok) throw new Error("Could not get a security token.");
-            token = readXsrfCookie();
-        }
+        const response = await fetch("/csrf", { credentials: "same-origin", cache: "no-store" });
+        if (!response.ok) throw new Error("Could not get a security token.");
+        const token = readXsrfCookie();
         if (!token) throw new Error("Could not get a security token.");
         return token;
     }
