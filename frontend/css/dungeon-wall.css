@@ -664,8 +664,44 @@ body {
 /* Create Room Submit Button */
 
 .create-room-form .create-room-button {
-    width: 100%;
     margin-top: 15px;
+}
+
+.create-room-actions {
+    display: flex;
+    gap: 12px;
+    margin-top: 15px;
+}
+
+.create-room-actions .create-room-button,
+.cancel-room-button {
+    flex: 1;
+    min-height: 52px;
+    margin-top: 0;
+}
+
+.cancel-room-button {
+    padding: 16px 30px;
+    background: #252525;
+    border: 2px solid #75603c;
+    color: #eee2c9;
+    font-weight: bold;
+    font-size: 14px;
+    letter-spacing: 2px;
+    cursor: pointer;
+    transition: 0.3s;
+}
+
+.cancel-room-button:hover {
+    background: #75603c;
+    border-color: #c49a53;
+    color: #fff;
+}
+
+.create-room-actions button:disabled {
+    opacity: .65;
+    cursor: wait;
+    transform: none;
 }
 
 @media (max-width: 500px) {

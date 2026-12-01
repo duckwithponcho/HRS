@@ -6,8 +6,11 @@
     const maxPlayerInput = document.getElementById("maxPlayerCount");
     const status = document.getElementById("map-preview-status");
     const canvas = document.getElementById("map-preview");
+    const cancelButton = document.getElementById("cancel-create-room");
     let timer = null;
     let previewRequest = 0;
+
+    cancelButton?.addEventListener("click", () => window.location.assign("/lobby"));
 
     function randomSeed() {
         return window.crypto.getRandomValues(new Uint32Array(1))[0] % 2_147_483_648;

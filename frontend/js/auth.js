@@ -85,6 +85,30 @@ authForms.forEach(form => {
         // Prevent normal browser submission
         event.preventDefault();
 
+        const isCreateRoom = form.id === "create-room-form";
+        const createButton = isCreateRoom ? form.querySelector('button[type="submit"]') : null;
+        const cancelButton = isCreateRoom ? form.querySelector("#cancel-create-room") : null;
+        const createButtonText = createButton?.textContent;
+        if (isCreateRoom) {
+            if (form.dataset.submitting === "true") return;
+            form.dataset.submitting = "true";
+            if (createButton) {
+                createButton.disabled = true;
+                createButton.textContent = "CREATING ROOM…";
+            }
+            if (cancelButton) cancelButton.disabled = true;
+        }
+
+        const resetCreateRoomSubmit = () => {
+            if (!isCreateRoom) return;
+            delete form.dataset.submitting;
+            if (createButton) {
+                createButton.disabled = false;
+                createButton.textContent = createButtonText;
+            }
+            if (cancelButton) cancelButton.disabled = false;
+        };
+
         // Check registration passwords
         if (form.id === "register-form") {
             const password = form.querySelector("#password").value;
@@ -126,6 +150,7 @@ authForms.forEach(form => {
 
             // Handle failed login, registration, or room creation
             if (!response.ok) {
+                resetCreateRoomSubmit();
                 let title = "ERROR";
                 let message = "Something went wrong. Please try again.";
 
@@ -166,15 +191,14 @@ authForms.forEach(form => {
 
             // Successful room creation
             else if (form.id === "create-room-form") {
-                showAlert(
-                    "ROOM CREATED!",
-                    "",
-                    response.url
-                );
+                window.location.assign(response.url || "/lobby");
+                return;
             }
 
         } catch (error) {
             console.error("REQUEST FAILED:", error);
+
+            resetCreateRoomSubmit();
 
             showAlert(
                 "CONNECTION ERROR",
